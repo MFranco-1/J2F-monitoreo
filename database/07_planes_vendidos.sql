@@ -16,14 +16,14 @@ BEGIN
         WHERE l.concept IN ('month','first_year','renewal') AND i.external_id IS NOT NULL
           AND i.status IN ('created','sending','send_unknown','accepted')
     ), cycles AS (
-        SELECT *, (period+duration)::date AS next_period FROM billed
+        SELECT vehicle_id,id,number,period,gross,plan,day_offset, (period+duration)::date AS next_period FROM billed
     ), dates AS (
         -- Conserva el día de aniversario incluso cuando un mes más corto obliga a ajustarlo.
-        SELECT *, least(period+day_offset,(period+interval '1 month')::date-1) AS starts,
+        SELECT vehicle_id,id,number,period,gross,plan, least(period+day_offset,(period+interval '1 month')::date-1) AS starts,
                least(next_period+day_offset,(next_period+interval '1 month')::date-1)-1 AS ends,
                (current_timestamp AT TIME ZONE 'America/Lima')::date AS today FROM cycles
     ), ranked AS (
-        SELECT *, CASE WHEN today BETWEEN starts AND ends THEN 'Vigente'
+        SELECT vehicle_id,id,number,period,gross,plan,starts,ends, CASE WHEN today BETWEEN starts AND ends THEN 'Vigente'
                        WHEN starts>today THEN 'Próximo' ELSE 'Vencido' END AS status,
                row_number() OVER (PARTITION BY vehicle_id ORDER BY
                    CASE WHEN today BETWEEN starts AND ends THEN 0 WHEN starts>today THEN 1 ELSE 2 END,

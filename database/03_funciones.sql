@@ -68,11 +68,12 @@ $$;
 CREATE OR REPLACE FUNCTION j2f_auth(p_action text,p_data jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE u users; pid integer; profiles_json jsonb; BEGIN
  IF p_action='lookup' THEN
- SELECT * INTO u FROM users WHERE lower(email)=lower(p_data->>'identifier') OR dni=p_data->>'identifier';
+ SELECT id,password_hash,session_version INTO u.id,u.password_hash,u.session_version FROM users
+ WHERE lower(btrim(email))=lower(p_data->>'identifier') OR dni=p_data->>'identifier';
  IF u.id IS NULL THEN RETURN NULL; END IF;
  RETURN jsonb_build_object('id',u.id,'password_hash',u.password_hash,'session_version',u.session_version);
  END IF;
- SELECT * INTO u FROM users WHERE id=(p_data->>'user_id')::integer FOR UPDATE;
+ SELECT id,state_id,session_version INTO u.id,u.state_id,u.session_version FROM users WHERE id=(p_data->>'user_id')::integer FOR UPDATE;
  IF u.id IS NULL OR NOT EXISTS(SELECT 1 FROM states WHERE id=u.state_id AND is_active) THEN RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='Cuenta no disponible'; END IF;
  IF p_action='status' THEN RETURN jsonb_build_object('session_version',u.session_version,'user',j2f_user(u.id,(p_data->>'profile_id')::integer)); END IF;
  IF p_action='logout' THEN UPDATE users SET session_version=session_version+1 WHERE id=u.id; RETURN '{}'::jsonb; END IF;
@@ -81,13 +82,13 @@ DECLARE u users; pid integer; profiles_json jsonb; BEGIN
  pid:=(p_data->>'profile_id')::integer;
  IF p_action='login' AND jsonb_array_length(profiles_json)=1 THEN pid:=(profiles_json->0->>'id')::integer; END IF;
  IF pid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_profile up JOIN profiles p ON p.id=up.profile_id JOIN states s ON s.id=p.state_id WHERE up.user_id=u.id AND p.id=pid AND s.is_active) THEN RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='Perfil no asignado o inactivo'; END IF;
- UPDATE users SET session_version=session_version+1,last_login=timezone('UTC',now()) WHERE id=u.id RETURNING * INTO u;
+ UPDATE users SET session_version=session_version+1,last_login=timezone('UTC',now()) WHERE id=u.id RETURNING session_version INTO u.session_version;
  RETURN jsonb_build_object('user',j2f_user(u.id,pid)||jsonb_build_object('profile',j2f_profile(pid)),'profiles',profiles_json,'active_profile_id',pid,'session_version',u.session_version,'requires_profile_selection',pid IS NULL);
 END $$;
 -- Lecturas filtradas: también se aplican permisos en la base, sin confiar en Angular.
 CREATE OR REPLACE FUNCTION j2f_list(p_resource text,p_filters jsonb,p_user integer,p_profile integer) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 DECLARE result_children jsonb; r app_resources; v jsonb; rows_json jsonb:='[]'; row_id integer; where_sql text:='true'; total integer; pg integer; sz integer; BEGIN
- SELECT * INTO r FROM app_resources WHERE code=p_resource; IF r.code IS NULL THEN RAISE EXCEPTION 'Recurso desconocido'; END IF;
+ SELECT code,table_name,singular,write_permission INTO r FROM app_resources WHERE code=p_resource; IF r.code IS NULL THEN RAISE EXCEPTION 'Recurso desconocido'; END IF;
  IF p_resource IN ('users','profiles') THEN PERFORM j2f_require(p_user,p_profile,'admin'); END IF;
  IF p_resource='reports' THEN PERFORM j2f_require(p_user,p_profile,'reports'); END IF;
  IF p_resource='menu-options' AND coalesce(p_filters->>'navigation','false')<>'true' THEN PERFORM j2f_require(p_user,p_profile,'admin'); END IF;
@@ -98,6 +99,7 @@ DECLARE result_children jsonb; r app_resources; v jsonb; rows_json jsonb:='[]'; 
  IF p_resource IN ('clients','vehicles','gps-devices') AND NOT j2f_has(p_user,p_profile,'view_all') AND NOT j2f_has(p_user,p_profile,'admin') THEN
  IF NOT EXISTS(SELECT 1 FROM alerts a LEFT JOIN vehicles veh ON veh.id=a.vehicle_id WHERE j2f_can_view(a.id,p_user,p_profile) AND CASE p_resource WHEN 'clients' THEN veh.client_id=row_id WHEN 'vehicles' THEN a.vehicle_id=row_id ELSE a.gps_device_id=row_id END) THEN CONTINUE; END IF;
  END IF;
+ IF p_resource='clients' AND nullif(p_filters->>'origin','') IS NOT NULL AND v->>'origin' IS DISTINCT FROM p_filters->>'origin' THEN CONTINUE; END IF;
  IF coalesce(p_filters->>'active','false')='true' AND NOT coalesce((v->'state'->>'is_active')::boolean,false) THEN CONTINUE; END IF;
  IF p_resource='menu-options' AND coalesce(p_filters->>'navigation','false')='true' THEN
  IF NOT (v->'state'->>'is_active')::boolean OR NOT EXISTS(SELECT 1 FROM profile_menu_option WHERE profile_id=p_profile AND menu_option_id=row_id) THEN CONTINUE; END IF;
@@ -130,10 +132,11 @@ END $$;
 -- Escritura tipada; la lista de columnas se valida contra information_schema y campos protegidos.
 CREATE OR REPLACE FUNCTION j2f_save(p_resource text,p_id integer,p_data jsonb,p_user integer,p_profile integer) RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE r app_resources; data jsonb:=p_data; cols text; vals text; sets text; v_id integer; k text; item jsonb; BEGIN
- SELECT * INTO r FROM app_resources WHERE code=p_resource; IF r.code IS NULL THEN RAISE EXCEPTION 'Recurso desconocido'; END IF;
+ SELECT code,table_name,singular,write_permission INTO r FROM app_resources WHERE code=p_resource; IF r.code IS NULL THEN RAISE EXCEPTION 'Recurso desconocido'; END IF;
  PERFORM j2f_require(p_user,p_profile,r.write_permission);
  data:=data-'id'-'created_at'-'updated_at'-'session_version'-'last_login'-'result_json'-'resolved_at'-'opened_at'-'acknowledged_at'-'completed_at'-'response_time_minutes'-'generated_by'-'created_by';
  IF p_resource='clients' THEN
+ data:=data-'origin'-'verification_json';
  IF data ? 'document_type' AND NOT EXISTS(SELECT 1 FROM document_types WHERE code=data->>'document_type') THEN RAISE EXCEPTION 'Tipo de documento inválido'; END IF;
  IF data ? 'document_number' AND NOT EXISTS(SELECT 1 FROM document_types WHERE code=coalesce(data->>'document_type',(SELECT document_type FROM clients WHERE id=p_id)) AND data->>'document_number' ~ pattern) THEN RAISE EXCEPTION 'Formato de documento inválido'; END IF;
  END IF;
@@ -167,6 +170,9 @@ DECLARE r app_resources; data jsonb:=p_data; cols text; vals text; sets text; v_
  FOR k IN SELECT jsonb_object_keys(data) LOOP
  IF k IN ('full_name','business_name','name','title','plate','imei','code','document_number','email','dni') AND length(trim(coalesce(data->>k,'')))=0 THEN RAISE EXCEPTION 'El campo % es obligatorio',k; END IF;
  END LOOP;
+ IF p_resource='users' AND data ? 'email' THEN
+ data:=jsonb_set(data,'{email}',to_jsonb(lower(btrim(data->>'email'))));
+ END IF;
  IF p_resource='users' AND data ? 'dni' AND data->>'dni' !~ '^[0-9]{8}$' THEN RAISE EXCEPTION 'DNI inválido'; END IF;
  IF data ? 'email' AND nullif(data->>'email','') IS NOT NULL AND data->>'email' !~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$' THEN RAISE EXCEPTION 'Correo inválido'; END IF;
  IF p_resource='vehicles' AND data ? 'plate' THEN data:=jsonb_set(data,'{plate}',to_jsonb(upper(trim(data->>'plate')))); END IF;
@@ -201,6 +207,12 @@ DECLARE r app_resources; data jsonb:=p_data; cols text; vals text; sets text; v_
  IF data->>'vehicle_id' IS NOT NULL AND NOT EXISTS(SELECT 1 FROM vehicles v JOIN states s ON s.id=v.state_id JOIN clients c ON c.id=v.client_id JOIN states cs ON cs.id=c.state_id WHERE v.id=(data->>'vehicle_id')::integer AND s.is_active AND cs.is_active) THEN RAISE EXCEPTION 'Vehículo o cliente no activo'; END IF;
  IF data->>'gps_device_id' IS NOT NULL AND NOT EXISTS(SELECT 1 FROM gps_devices g JOIN states s ON s.id=g.state_id WHERE g.id=(data->>'gps_device_id')::integer AND s.is_active AND g.vehicle_id=coalesce((data->>'vehicle_id')::integer,(SELECT vehicle_id FROM alerts WHERE id=p_id))) THEN RAISE EXCEPTION 'El GPS no corresponde al vehículo activo'; END IF;
  IF data->>'event_type_id' IS NOT NULL AND NOT EXISTS(SELECT 1 FROM event_types e JOIN states s ON s.id=e.state_id WHERE e.id=(data->>'event_type_id')::integer AND s.is_active AND e.generates_alert) THEN RAISE EXCEPTION 'Tipo de evento no activo'; END IF;
+ END IF;
+ IF p_resource='clients' AND p_id IS NOT NULL AND NOT p_data ? 'verification'
+    AND EXISTS(SELECT 1 FROM clients c WHERE c.id=p_id
+      AND ((data ? 'document_type' AND c.document_type IS DISTINCT FROM data->>'document_type')
+        OR (data ? 'document_number' AND c.document_number IS DISTINCT FROM data->>'document_number'))) THEN
+ p_data:=p_data||jsonb_build_object('verification',jsonb_build_object('status','pending','source','manual'));
  END IF;
  IF p_resource='clients' AND p_data ? 'verification' THEN
  data:=data||jsonb_build_object('verification_json',(p_data->'verification'||jsonb_build_object('actor',jsonb_build_object('id',p_user,'full_name',(SELECT full_name FROM users WHERE id=p_user)),'timestamp',timezone('UTC',now()),'audit',coalesce((SELECT verification_json::jsonb->'audit' FROM clients WHERE id=p_id),'[]'::jsonb)||jsonb_build_array(p_data->'verification'||jsonb_build_object('actor',p_user,'timestamp',timezone('UTC',now())))))::text);
@@ -239,8 +251,8 @@ END $$;
 -- Flujo de estados con bloqueo de fila y auditoría en la misma transacción.
 CREATE OR REPLACE FUNCTION j2f_transition(p_alert integer,p_target integer,p_note text,p_user integer,p_profile integer,p_cancel boolean DEFAULT false) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE a alerts; old_state states; new_state states; BEGIN
- SELECT * INTO a FROM alerts WHERE id=p_alert FOR UPDATE; IF a.id IS NULL THEN RAISE NO_DATA_FOUND USING MESSAGE='Alerta no encontrada'; END IF;
- SELECT * INTO old_state FROM states WHERE id=a.state_id; SELECT * INTO new_state FROM states WHERE id=p_target AND type='alert';
+ SELECT id,state_id,event_type_id INTO a.id,a.state_id,a.event_type_id FROM alerts WHERE id=p_alert FOR UPDATE; IF a.id IS NULL THEN RAISE NO_DATA_FOUND USING MESSAGE='Alerta no encontrada'; END IF;
+ SELECT name,is_terminal INTO old_state.name,old_state.is_terminal FROM states WHERE id=a.state_id; SELECT id,name,is_terminal,is_resolution INTO new_state.id,new_state.name,new_state.is_terminal,new_state.is_resolution FROM states WHERE id=p_target AND type='alert';
  IF old_state.is_terminal THEN RAISE EXCEPTION 'La alerta está cerrada o anulada'; END IF;
  IF new_state.id IS NULL THEN RAISE EXCEPTION 'Estado inválido'; END IF;
  IF p_cancel THEN PERFORM j2f_require(p_user,p_profile,'cancel');
@@ -254,7 +266,7 @@ DECLARE a alerts; old_state states; new_state states; BEGIN
 END $$;
 CREATE OR REPLACE FUNCTION j2f_fuel(p_alert integer,p_data jsonb,p_user integer,p_profile integer) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE a alerts; act text:=p_data->>'action'; history_action text; metadata jsonb; BEGIN
- SELECT * INTO a FROM alerts WHERE id=p_alert FOR UPDATE;
+ SELECT id,state_id,event_type_id INTO a.id,a.state_id,a.event_type_id FROM alerts WHERE id=p_alert FOR UPDATE;
  IF a.id IS NULL THEN RAISE NO_DATA_FOUND USING MESSAGE='Alerta no encontrada'; END IF;
  IF NOT j2f_can_attend(p_alert,p_user,p_profile) THEN RAISE EXCEPTION USING ERRCODE='42501',MESSAGE='No puedes atender esta alerta'; END IF;
  IF EXISTS(SELECT 1 FROM states WHERE id=a.state_id AND is_terminal) THEN RAISE EXCEPTION 'La alerta es terminal'; END IF;
@@ -276,12 +288,12 @@ DECLARE a alerts; target integer:=p_target; v_id integer; BEGIN
  PERFORM j2f_require(p_user,p_profile,'assign');
  -- Serializa la selección de carga para que dos autoasignaciones no elijan sobre datos viejos.
  IF p_auto THEN PERFORM pg_advisory_xact_lock(7823441); END IF;
- SELECT * INTO a FROM alerts WHERE id=p_alert FOR UPDATE;
+ SELECT id,state_id,event_type_id INTO a.id,a.state_id,a.event_type_id FROM alerts WHERE id=p_alert FOR UPDATE;
  IF a.id IS NULL THEN RAISE NO_DATA_FOUND USING MESSAGE='Alerta no encontrada'; END IF;
  IF EXISTS(SELECT 1 FROM states WHERE id=a.state_id AND is_terminal) THEN RAISE EXCEPTION 'No se asignan alertas terminales'; END IF;
  IF p_auto THEN
  IF EXISTS(SELECT 1 FROM assignments WHERE alert_id=p_alert AND completed_at IS NULL) THEN RAISE EXCEPTION 'La alerta ya está asignada'; END IF;
- SELECT u.id INTO target FROM users u WHERE EXISTS(SELECT 1 FROM user_profile up WHERE up.user_id=u.id AND j2f_has(u.id,up.profile_id,'attend') AND NOT j2f_has(u.id,up.profile_id,'admin')) ORDER BY (SELECT count(*) FROM assignments WHERE user_id=u.id AND completed_at IS NULL),u.id LIMIT 1;
+ SELECT u.id INTO target FROM users u WHERE EXISTS(SELECT 1 FROM user_profile up WHERE up.user_id=u.id AND j2f_has(u.id,up.profile_id,'attend') AND NOT j2f_has(u.id,up.profile_id,'admin')) ORDER BY (SELECT count(1) FROM assignments WHERE user_id=u.id AND completed_at IS NULL),u.id LIMIT 1;
  END IF;
  IF target IS NULL OR NOT EXISTS(SELECT 1 FROM user_profile up WHERE up.user_id=target AND j2f_has(target,up.profile_id,'attend') AND NOT j2f_has(target,up.profile_id,'admin')) THEN RAISE EXCEPTION 'Selecciona un técnico activo'; END IF;
  UPDATE assignments SET completed_at=timezone('UTC',now()) WHERE alert_id=p_alert AND completed_at IS NULL;
@@ -292,12 +304,12 @@ DECLARE a alerts; target integer:=p_target; v_id integer; BEGIN
  RETURN v_id;
 END $$;
 CREATE OR REPLACE FUNCTION j2f_metrics(p_user integer,p_profile integer) RETURNS jsonb LANGUAGE sql STABLE AS $$
- WITH visible AS(SELECT a.* FROM alerts a WHERE j2f_can_view(a.id,p_user,p_profile))
- SELECT jsonb_build_object('total_alerts',(SELECT count(*) FROM visible),'by_state',(SELECT jsonb_object_agg(s.name,(SELECT count(*) FROM visible a WHERE a.state_id=s.id)) FROM states s WHERE type='alert'),'critical_open',coalesce((SELECT jsonb_agg(j2f_record('alerts',id)) FROM (SELECT a.id FROM visible a JOIN states s ON s.id=a.state_id JOIN priorities p ON p.code=a.priority WHERE NOT s.is_terminal AND p.rank=(SELECT min(rank) FROM priorities) ORDER BY a.opened_at DESC LIMIT (j2f_param('critical_list_limit')#>>'{}')::integer) x),'[]'::jsonb),'avg_response_time_minutes',coalesce((SELECT round(avg(extract(epoch FROM(a.resolved_at-a.opened_at))/60),2) FROM visible a JOIN states s ON s.id=a.state_id WHERE s.is_resolution AND a.resolved_at IS NOT NULL),0))
+ WITH visible AS(SELECT a.id,a.state_id,a.priority,a.opened_at,a.resolved_at FROM alerts a WHERE j2f_can_view(a.id,p_user,p_profile))
+ SELECT jsonb_build_object('total_alerts',(SELECT count(1) FROM visible),'by_state',(SELECT jsonb_object_agg(s.name,(SELECT count(1) FROM visible a WHERE a.state_id=s.id)) FROM states s WHERE type='alert'),'critical_open',coalesce((SELECT jsonb_agg(j2f_record('alerts',id)) FROM (SELECT a.id FROM visible a JOIN states s ON s.id=a.state_id JOIN priorities p ON p.code=a.priority WHERE NOT s.is_terminal AND p.rank=(SELECT min(rank) FROM priorities) ORDER BY a.opened_at DESC LIMIT (j2f_param('critical_list_limit')#>>'{}')::integer) x),'[]'::jsonb),'avg_response_time_minutes',coalesce((SELECT round(avg(extract(epoch FROM(a.resolved_at-a.opened_at))/60),2) FROM visible a JOIN states s ON s.id=a.state_id WHERE s.is_resolution AND a.resolved_at IS NOT NULL),0))
 $$;
 CREATE OR REPLACE FUNCTION j2f_map(p_filters jsonb,p_user integer,p_profile integer) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 DECLARE v vehicles; ev jsonb; result jsonb:='[]'; BEGIN
- FOR v IN SELECT veh.* FROM vehicles veh JOIN states s ON s.id=veh.state_id JOIN clients c ON c.id=veh.client_id JOIN states cs ON cs.id=c.state_id WHERE s.is_active AND cs.is_active AND (nullif(p_filters->>'client_id','') IS NULL OR veh.client_id=(p_filters->>'client_id')::integer) AND (j2f_has(p_user,p_profile,'view_all') OR EXISTS(SELECT 1 FROM alerts WHERE vehicle_id=veh.id AND j2f_can_view(id,p_user,p_profile))) ORDER BY veh.plate LOOP
+ FOR v IN SELECT veh.id,veh.client_id,veh.plate,veh.brand,veh.model,veh.color,veh.vehicle_type,veh.state_id,veh.created_at,veh.updated_at FROM vehicles veh JOIN states s ON s.id=veh.state_id JOIN clients c ON c.id=veh.client_id JOIN states cs ON cs.id=c.state_id WHERE s.is_active AND cs.is_active AND (nullif(p_filters->>'client_id','') IS NULL OR veh.client_id=(p_filters->>'client_id')::integer) AND (j2f_has(p_user,p_profile,'view_all') OR EXISTS(SELECT 1 FROM alerts WHERE vehicle_id=veh.id AND j2f_can_view(id,p_user,p_profile))) ORDER BY veh.plate LOOP
  SELECT coalesce(jsonb_agg(jsonb_build_object('alert_id',a.id,'code',e.code,'name',coalesce(e.name,a.title),'priority',a.priority,'can_coordinate',j2f_can_attend(a.id,p_user,p_profile))||j2f_fuel_workflow(a.id) ORDER BY a.opened_at DESC),'[]'::jsonb) INTO ev FROM alerts a JOIN states s ON s.id=a.state_id LEFT JOIN event_types e ON e.id=a.event_type_id WHERE a.vehicle_id=v.id AND NOT s.is_terminal AND j2f_can_view(a.id,p_user,p_profile);
  result:=result||jsonb_build_array(to_jsonb(v)||jsonb_build_object('client',j2f_record('clients',v.client_id),'gps_device',(SELECT j2f_record('gps-devices',g.id,1) FROM gps_devices g JOIN states s ON s.id=g.state_id WHERE g.vehicle_id=v.id AND s.is_active ORDER BY g.id LIMIT 1),'open_events',ev,'fuel_confirmation',(SELECT jsonb_build_object('alert_id',h.alert_id,'timestamp',h.timestamp) FROM history h JOIN alerts a ON a.id=h.alert_id WHERE a.vehicle_id=v.id AND h.action='fuel_confirmed' AND j2f_can_view(a.id,p_user,p_profile) ORDER BY h.id DESC LIMIT 1)));
  END LOOP; RETURN jsonb_build_object('vehicles',result);
@@ -305,22 +317,23 @@ END $$;
 -- Los cálculos de reportes también se ejecutan en PostgreSQL.
 CREATE OR REPLACE FUNCTION j2f_generate(p_report integer,p_user integer,p_profile integer) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE r reports; f jsonb; result jsonb; data jsonb; BEGIN
- PERFORM j2f_require(p_user,p_profile,'reports'); SELECT * INTO r FROM reports WHERE id=p_report FOR UPDATE;
+ PERFORM j2f_require(p_user,p_profile,'reports'); SELECT id,type,filters_json,date_range_start,date_range_end INTO r.id,r.type,r.filters_json,r.date_range_start,r.date_range_end FROM reports WHERE id=p_report FOR UPDATE;
  IF r.id IS NULL THEN RAISE NO_DATA_FOUND USING MESSAGE='Reporte no encontrado'; END IF;
  f:=coalesce(r.filters_json::jsonb,'{}');
  -- Una tabla temporal por llamada mantiene un único conjunto filtrado para los agregados.
- CREATE TEMP TABLE IF NOT EXISTS j2f_report_alerts (LIKE alerts) ON COMMIT DROP;
- TRUNCATE j2f_report_alerts;
- INSERT INTO j2f_report_alerts SELECT a.* FROM alerts a LEFT JOIN vehicles v ON v.id=a.vehicle_id JOIN states s ON s.id=a.state_id WHERE
+ CREATE TEMP TABLE IF NOT EXISTS j2f_report_alerts (id integer, state_id integer, priority text, opened_at timestamp, resolved_at timestamp) ON COMMIT DROP;
+ DELETE FROM pg_temp.j2f_report_alerts;
+ INSERT INTO pg_temp.j2f_report_alerts(id,state_id,priority,opened_at,resolved_at)
+ SELECT a.id,a.state_id,a.priority,a.opened_at,a.resolved_at FROM alerts a LEFT JOIN vehicles v ON v.id=a.vehicle_id JOIN states s ON s.id=a.state_id WHERE
  (r.type='operator_performance' OR ((r.date_range_start IS NULL OR (CASE WHEN r.type='response_times' THEN a.opened_at ELSE a.created_at END)>=r.date_range_start) AND (r.date_range_end IS NULL OR (CASE WHEN r.type='response_times' THEN a.opened_at ELSE a.created_at END)<r.date_range_end+interval '1 day'))) AND
  (nullif(f->>'client_id','') IS NULL OR v.client_id=(f->>'client_id')::integer) AND (nullif(f->>'vehicle_id','') IS NULL OR a.vehicle_id=(f->>'vehicle_id')::integer) AND (nullif(f->>'priority','') IS NULL OR a.priority=f->>'priority') AND (nullif(f->>'state','') IS NULL OR s.name=f->>'state') AND (nullif(f->>'user_id','') IS NULL OR EXISTS(SELECT 1 FROM assignments WHERE alert_id=a.id AND user_id=(f->>'user_id')::integer));
  CASE r.type
  WHEN 'alerts_summary' THEN
- SELECT jsonb_build_object('total_alerts',(SELECT count(*) FROM j2f_report_alerts),'by_priority',coalesce((SELECT jsonb_object_agg(priority,n) FROM(SELECT priority,count(*) n FROM j2f_report_alerts GROUP BY priority)x),'{}'::jsonb),'by_state',coalesce((SELECT jsonb_object_agg(name,n) FROM(SELECT s.name,count(*) n FROM j2f_report_alerts a JOIN states s ON s.id=a.state_id GROUP BY s.name)x),'{}'::jsonb)) INTO data;
+ SELECT jsonb_build_object('total_alerts',(SELECT count(1) FROM j2f_report_alerts),'by_priority',coalesce((SELECT jsonb_object_agg(priority,n) FROM(SELECT priority,count(1) n FROM j2f_report_alerts GROUP BY priority)x),'{}'::jsonb),'by_state',coalesce((SELECT jsonb_object_agg(name,n) FROM(SELECT s.name,count(1) n FROM j2f_report_alerts a JOIN states s ON s.id=a.state_id GROUP BY s.name)x),'{}'::jsonb)) INTO data;
  WHEN 'response_times' THEN
- SELECT jsonb_build_object('by_priority',coalesce(jsonb_object_agg(priority,stats),'{}'::jsonb)) INTO data FROM(SELECT a.priority,jsonb_build_object('count',count(*),'avg_minutes',round(avg(extract(epoch FROM(a.resolved_at-a.opened_at))/60),2),'min_minutes',min(extract(epoch FROM(a.resolved_at-a.opened_at))/60),'max_minutes',max(extract(epoch FROM(a.resolved_at-a.opened_at))/60)) stats FROM j2f_report_alerts a JOIN states s ON s.id=a.state_id WHERE s.is_resolution AND a.resolved_at IS NOT NULL GROUP BY a.priority)x;
+ SELECT jsonb_build_object('by_priority',coalesce(jsonb_object_agg(priority,stats),'{}'::jsonb)) INTO data FROM(SELECT a.priority,jsonb_build_object('count',count(1),'avg_minutes',round(avg(extract(epoch FROM(a.resolved_at-a.opened_at))/60),2),'min_minutes',min(extract(epoch FROM(a.resolved_at-a.opened_at))/60),'max_minutes',max(extract(epoch FROM(a.resolved_at-a.opened_at))/60)) stats FROM j2f_report_alerts a JOIN states s ON s.id=a.state_id WHERE s.is_resolution AND a.resolved_at IS NOT NULL GROUP BY a.priority)x;
  WHEN 'operator_performance' THEN
- SELECT jsonb_build_object('rows',coalesce(jsonb_agg(to_jsonb(x) ORDER BY technician),'[]'::jsonb)) INTO data FROM(SELECT u.id technician_id,u.full_name technician,count(*) assigned,count(*) FILTER(WHERE a.completed_at IS NULL) active,count(*) FILTER(WHERE a.completed_at IS NOT NULL AND s.is_resolution AND NOT EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id)) resolved,count(*) FILTER(WHERE a.completed_at IS NOT NULL AND NOT s.is_resolution AND s.is_terminal AND NOT EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id)) cancelled,count(*) FILTER(WHERE EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id)) reassigned,round(avg(a.response_time_minutes) FILTER(WHERE s.is_resolution AND NOT EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id))::numeric,2) avg_response_minutes FROM assignments a JOIN j2f_report_alerts ra ON ra.id=a.alert_id JOIN states s ON s.id=ra.state_id JOIN users u ON u.id=a.user_id WHERE (nullif(f->>'user_id','') IS NULL OR a.user_id=(f->>'user_id')::integer) AND (r.date_range_start IS NULL OR a.assigned_at>=r.date_range_start) AND (r.date_range_end IS NULL OR a.assigned_at<r.date_range_end+interval '1 day') GROUP BY u.id)x;
+ SELECT jsonb_build_object('rows',coalesce(jsonb_agg(to_jsonb(x) ORDER BY technician),'[]'::jsonb)) INTO data FROM(SELECT u.id technician_id,u.full_name technician,count(1) assigned,count(1) FILTER(WHERE a.completed_at IS NULL) active,count(1) FILTER(WHERE a.completed_at IS NOT NULL AND s.is_resolution AND NOT EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id)) resolved,count(1) FILTER(WHERE a.completed_at IS NOT NULL AND NOT s.is_resolution AND s.is_terminal AND NOT EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id)) cancelled,count(1) FILTER(WHERE EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id)) reassigned,round(avg(a.response_time_minutes) FILTER(WHERE s.is_resolution AND NOT EXISTS(SELECT 1 FROM assignments n WHERE n.alert_id=a.alert_id AND n.id>a.id))::numeric,2) avg_response_minutes FROM assignments a JOIN j2f_report_alerts ra ON ra.id=a.alert_id JOIN states s ON s.id=ra.state_id JOIN users u ON u.id=a.user_id WHERE (nullif(f->>'user_id','') IS NULL OR a.user_id=(f->>'user_id')::integer) AND (r.date_range_start IS NULL OR a.assigned_at>=r.date_range_start) AND (r.date_range_end IS NULL OR a.assigned_at<r.date_range_end+interval '1 day') GROUP BY u.id)x;
  ELSE RAISE EXCEPTION 'Este tipo de reporte requiere un generador instalado en PostgreSQL'; END CASE;
  result:=data||jsonb_build_object('type',r.type,'filters',f,'filter_labels',f,'date_range',jsonb_build_object('start',r.date_range_start,'end',r.date_range_end),'generated_at',timezone('UTC',now()),'generated_by',jsonb_build_object('id',p_user,'full_name',(SELECT full_name FROM users WHERE id=p_user)));
  UPDATE reports SET result_json=result::text WHERE id=p_report; RETURN result;
@@ -346,7 +359,7 @@ DECLARE r app_resources; v jsonb; et event_types; n integer; target integer; res
      RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='Revisa la paginación y el intervalo de fechas';
    END IF;
    WITH filtered AS (
-     SELECT h.* FROM history h
+     SELECT h.id,h.timestamp FROM history h
      WHERE j2f_can_view(h.alert_id,p_user,p_profile)
        AND (p_filters->>'alert_id' IS NULL OR h.alert_id=(p_filters->>'alert_id')::integer)
        AND (action_filter IS NULL OR h.action=action_filter OR
@@ -356,10 +369,10 @@ DECLARE r app_resources; v jsonb; et event_types; n integer; target integer; res
        AND (first_day IS NULL OR h.timestamp>=first_day)
        AND (last_day IS NULL OR h.timestamp<last_day+1)
    ), page_rows AS (
-     SELECT * FROM filtered ORDER BY timestamp DESC,id DESC LIMIT size OFFSET ((pg-1)::bigint*size)
+     SELECT id,timestamp FROM filtered ORDER BY timestamp DESC,id DESC LIMIT size OFFSET ((pg-1)::bigint*size)
    )
    SELECT jsonb_build_object('history',coalesce((SELECT jsonb_agg(j2f_history_entry(h) ORDER BY h.timestamp DESC,h.id DESC) FROM page_rows p JOIN history h ON h.id=p.id),'[]'),
-     'total',count(*),'pages',ceil(count(*)::numeric/size),'current_page',pg) INTO result FROM filtered;
+     'total',count(1),'pages',ceil(count(1)::numeric/size),'current_page',pg) INTO result FROM filtered;
    RETURN result;
  END;
  END IF;
@@ -369,7 +382,7 @@ DECLARE r app_resources; v jsonb; et event_types; n integer; target integer; res
  PERFORM j2f_require(p_user,p_profile,'assign');
  PERFORM 1 FROM vehicles v JOIN states s ON s.id=v.state_id JOIN clients c ON c.id=v.client_id JOIN states cs ON cs.id=c.state_id WHERE v.id=(p_data->>'vehicle_id')::integer AND s.is_active AND cs.is_active FOR UPDATE OF v;
  IF NOT FOUND THEN RAISE EXCEPTION 'Vehículo o cliente no activo'; END IF;
- SELECT e.* INTO et FROM event_types e JOIN simulated_events se ON se.event_type_id=e.id JOIN states s ON s.id=e.state_id WHERE e.code=p_data->>'event_code' AND s.is_active AND e.generates_alert;
+ SELECT e.id,e.code,e.name,e.description,e.default_priority INTO et.id,et.code,et.name,et.description,et.default_priority FROM event_types e JOIN simulated_events se ON se.event_type_id=e.id JOIN states s ON s.id=e.state_id WHERE e.code=p_data->>'event_code' AND s.is_active AND e.generates_alert;
  IF et.id IS NULL THEN RAISE EXCEPTION 'Evento no permitido'; END IF;
  IF et.code=j2f_param('fuel_event_code')#>>'{}' AND ((p_data->>'fuel_percent') IS NULL OR (p_data->>'fuel_percent')::numeric<0 OR (p_data->>'fuel_percent')::numeric>(j2f_param('low_fuel_threshold')#>>'{}')::numeric) THEN RAISE EXCEPTION 'El combustible supera el umbral o no es válido'; END IF;
  SELECT al.id INTO n FROM alerts al JOIN states s ON s.id=al.state_id WHERE al.vehicle_id=(p_data->>'vehicle_id')::integer AND al.event_type_id=et.id AND NOT s.is_terminal LIMIT 1;
@@ -379,10 +392,10 @@ DECLARE r app_resources; v jsonb; et event_types; n integer; target integer; res
  END IF;
  IF p_resource='assignments' AND p_action='technicians' THEN
  PERFORM j2f_require(p_user,p_profile,'assign');
- RETURN jsonb_build_object('technicians',coalesce((SELECT jsonb_agg(j2f_user(u.id)||jsonb_build_object('active_assignments_count',(SELECT count(*) FROM assignments WHERE user_id=u.id AND completed_at IS NULL)) ORDER BY u.full_name) FROM users u WHERE EXISTS(SELECT 1 FROM user_profile up WHERE up.user_id=u.id AND j2f_has(u.id,up.profile_id,'attend') AND NOT j2f_has(u.id,up.profile_id,'admin'))),'[]'::jsonb));
+ RETURN jsonb_build_object('technicians',coalesce((SELECT jsonb_agg(j2f_user(u.id)||jsonb_build_object('active_assignments_count',(SELECT count(1) FROM assignments WHERE user_id=u.id AND completed_at IS NULL)) ORDER BY u.full_name) FROM users u WHERE EXISTS(SELECT 1 FROM user_profile up WHERE up.user_id=u.id AND j2f_has(u.id,up.profile_id,'attend') AND NOT j2f_has(u.id,up.profile_id,'admin'))),'[]'::jsonb));
  END IF;
  IF p_action='list' THEN RETURN j2f_list(p_resource,p_filters,p_user,p_profile); END IF;
- SELECT * INTO r FROM app_resources WHERE code=p_resource; IF r.code IS NULL THEN RAISE NO_DATA_FOUND USING MESSAGE='Recurso desconocido'; END IF;
+ SELECT code,table_name,singular,write_permission INTO r FROM app_resources WHERE code=p_resource; IF r.code IS NULL THEN RAISE NO_DATA_FOUND USING MESSAGE='Recurso desconocido'; END IF;
  IF p_action='create' AND p_resource NOT IN ('assignments') THEN n:=j2f_save(p_resource,NULL,p_data,p_user,p_profile); RETURN jsonb_build_object(r.singular,j2f_record(p_resource,n),'message','Registro creado'); END IF;
  IF p_resource='assignments' AND p_action IN ('create','auto-assign') THEN
  n:=j2f_assign((p_data->>'alert_id')::integer,(p_data->>'user_id')::integer,p_action='auto-assign',p_data->>'notes',p_user,p_profile); RETURN jsonb_build_object('assignment',j2f_record('assignments',n),'message','Asignación registrada'); END IF;

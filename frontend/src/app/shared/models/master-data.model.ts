@@ -8,6 +8,14 @@ export interface ClientVerification {
   timestamp?: string;
   audit?: ClientVerification[];
 }
+export type ClientOrigin = 'J2F' | 'COOLBOX';
+export interface RucLookup {
+  business_name: string;
+  address: string;
+  status: string;
+  condition: string;
+  proof: string;
+}
 export interface Client {
   id: number;
   document_type: string;
@@ -20,6 +28,7 @@ export interface Client {
   address?: string;
   state_id: number;
   state?: State;
+  origin?: ClientOrigin;
   verification?: ClientVerification;
 }
 export interface ClientImportResult {
@@ -83,4 +92,5 @@ export type MasterRecord = Partial<Client & Vehicle & GpsDevice & EventType> & {
 export type MasterForm = Omit<Partial<MasterRecord>, 'client_id' | 'vehicle_id'> & {
   client_id?: number | null;
   vehicle_id?: number | null;
+  ruc_proof?: string;
 };

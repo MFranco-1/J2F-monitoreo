@@ -85,6 +85,11 @@ def test_import_pages_mapping_conflicts_and_repeat(client, admin, source):
     ))
     records = {r["document_number"]: r for r in client.get("/api/clients/", headers=admin).json["clients"]}
     updated = records["00345678"]
+    assert updated["origin"] == "J2F"
+    assert records["AB1234567"]["origin"] == "COOLBOX"
+    imported = client.get("/api/master-data/clients/?origin=COOLBOX", headers=admin).json["clients"]
+    assert "00345678" not in {row["document_number"] for row in imported}
+    assert "AB1234567" in {row["document_number"] for row in imported}
     assert updated["document_type"] == "DNI" and updated["business_name"] == "María Salas Ruiz"
     assert updated["phone"] == "+51987654321" and updated["email"] == local["email"]
     assert updated["address"] == local["address"] and updated["contact_name"] == local["contact_name"]
@@ -156,6 +161,17 @@ def test_overlapping_imports_create_only_one_client(app, admin, source):
     assert len({result["batch_id"] for result in results}) == 2
     assert sum(result["created"] for result in results) == 1
     assert sum(result["unchanged"] for result in results) == 1
+
+
+def test_duplicate_rows_within_batch(client, admin, source):
+    pages, _ = source
+    first = customer("DNI", "00664422")
+    pages[1] = {"pagina": 1, "siguiente": None, "clientes": [
+        first, first, customer("DNI", "00664422", "Nombre contradictorio"),
+    ]}
+    result = client.post(ROUTE, headers=admin).json
+    assert (result["created"], result["unchanged"], result["rejected"]) == (1, 1, 1)
+    assert "mismo número" in result["rejections"][0]["reason"]
 
 
 def test_missing_key_is_reported_without_making_a_request(app, client, admin, source, monkeypatch):

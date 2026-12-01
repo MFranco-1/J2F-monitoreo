@@ -35,6 +35,16 @@ def create_app(env=None):
             return jsonify(error="El perfil activo no tiene acceso a esta operación"), 403
         if code == "P0002":
             return jsonify(error="Registro no encontrado"), 404
+        if code == "23505":
+            duplicate_messages = {
+                "ix_users_dni": "Ya existe un usuario con ese DNI.",
+                "ix_users_email": "Ya existe un usuario con ese correo.",
+                "ix_users_normalized_email": "Ya existe un usuario con ese correo.",
+                "ix_clients_document_number": "Ya existe un cliente con ese número de documento.",
+            }
+            message = duplicate_messages.get(getattr(error.diag, "constraint_name", None))
+            if message:
+                return jsonify(error=message), 409
         if code and (code.startswith("23") or code == "P0001"):
             message = error.diag.message_primary if code == "P0001" else "Datos duplicados, inválidos o relacionados con otros registros"
             return jsonify(error=message), 409

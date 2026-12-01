@@ -18,6 +18,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from app.database import invoke
 
 api = Blueprint("api", __name__)
+UNKNOWN_USER_HASH = generate_password_hash("unused-password-for-unknown-user")
 
 def body():
     value = request.get_json(silent=True)
@@ -61,7 +62,8 @@ def login():
     if not isinstance(data.get("identifier"), str) or not isinstance(data.get("password"), str):
         abort(400, "Ingresa identificador y contraseña")
     user = invoke("j2f_auth", "lookup", {"identifier": data["identifier"].strip()})
-    if not user or not check_password_hash(user["password_hash"], data["password"]):
+    password_hash = user["password_hash"] if user else UNKNOWN_USER_HASH
+    if not check_password_hash(password_hash, data["password"]) or not user:
         abort(401, "Credenciales inválidas")
     return tokens(invoke("j2f_auth", "login", {"user_id": user["id"]}))
 
@@ -212,6 +214,14 @@ def list_clients():
     return invoke("j2f_export_clients")
 
 
+@api.get("/master-data/clients/ruc")
+@jwt_required()
+def client_ruc():
+    from app.decolecta import lookup_ruc
+
+    return lookup_ruc(request.args.get("number", "").strip(), *context())
+
+
 @api.route("/master-data/<resource>/", defaults={"record_id": None}, methods=["GET", "POST"])
 @api.route("/master-data/<resource>/<int:record_id>", methods=["GET", "PUT", "DELETE"])
 @api.route("/<resource>/", defaults={"record_id": None}, methods=["GET", "POST"])
@@ -220,6 +230,12 @@ def list_clients():
 def records(resource, record_id):
     action = {"GET": "list" if record_id is None else "get", "POST": "create", "PUT": "update", "DELETE": "delete"}[request.method]
     data = body() if request.method in {"POST", "PUT"} else {}
+    if resource == "clients" and action in {"create", "update"}:
+        from app.decolecta import client_verification
+
+        for field in ("origin", "verification", "verification_json"):
+            data.pop(field, None)
+        client_verification(data, *context())
     # Hashing sigue en Python; nunca se almacena o devuelve una contraseña en claro.
     if resource == "users" and action in {"create", "update"}:
         if action == "create" or data.get("password"):

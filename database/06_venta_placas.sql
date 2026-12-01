@@ -32,9 +32,9 @@ BEGIN
               AND (p_data->>'from' IS NULL OR issue_date >= (p_data->>'from')::date)
               AND (p_data->>'to' IS NULL OR issue_date <= (p_data->>'to')::date)
             ORDER BY id DESC LIMIT page_size+1
-        ), shown AS (SELECT * FROM page ORDER BY id DESC LIMIT page_size)
+        ), shown AS (SELECT id,number,issue_date,created_at,status,total,external_id,client_name FROM page ORDER BY id DESC LIMIT page_size)
         SELECT jsonb_build_object('items',coalesce(jsonb_agg(to_jsonb(shown) ORDER BY id DESC),'[]'),
-                                  'has_more', (SELECT count(*)>page_size FROM page))
+                                  'has_more', (SELECT count(1)>page_size FROM page))
         INTO summary FROM shown;
         RETURN summary;
     END IF;

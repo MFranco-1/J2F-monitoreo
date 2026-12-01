@@ -38,6 +38,12 @@ Configura `COOLBOX_API_KEY` en el archivo privado `.env.local` para uso local o 
 
 En **Datos maestros → Clientes**, un perfil con permiso de administración puede pulsar **Importar clientes de COOLBOX**. El resultado indica los nuevos, actualizados, sin cambios y rechazados, con la página y el motivo de cada rechazo. Un documento de otro tipo con el mismo número requiere revisión. Repetir la importación con los mismos datos deja el maestro igual.
 
+El filtro **Origen del cliente** identifica cómo se creó cada ficha. El procedimiento `j2f_coolbox_apply` prepara el lote en una tabla temporal, incorpora los cambios con `MERGE` y guarda el resultado por fila en `coolbox_client_staging`. Si el mismo documento llega varias veces en un lote, se conserva la primera fila válida. Una copia idéntica queda sin cambios y una copia contradictoria queda rechazada.
+
+### Consulta de RUC
+
+Configura `DECOLECTA_API_TOKEN` en las variables privadas de Flask en local o en **Render → j2f-backend → Environment**. En el formulario de Clientes, **Consultar RUC** trae la razón social y la dirección disponibles, y muestra el estado y la condición. Al guardar, J2F registra el resultado para ese RUC. El ingreso manual queda pendiente de verificación. El filtro de origen se puede usar con ambas modalidades.
+
 ### Consulta de clientes desde COOLBOX
 
 Para habilitar la lectura desde el backend de COOLBOX, aplica `database/09_consulta_clientes_integracion.sql` y configura `J2F_CLIENTS_API_KEY` en Flask con una clave aleatoria propia de al menos 32 caracteres. COOLBOX envía esa clave en el encabezado `X-API-Key` de `GET /api/clients/`. La respuesta contiene el tipo y número de documento, nombre o razón social, teléfono, correo y dirección. Para revocar el acceso, retira esa variable y reinicia Flask.

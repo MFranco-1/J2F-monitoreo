@@ -119,7 +119,7 @@ BEGIN
         IF per IS NULL OR extract(day FROM per)<>1 THEN RAISE EXCEPTION 'Elige un período mensual válido'; END IF;
         PERFORM 1 FROM clients WHERE id=cid FOR UPDATE;
         IF NOT FOUND THEN RAISE NO_DATA_FOUND; END IF;
-        SELECT * INTO inv FROM billing_invoices WHERE client_id=cid AND period=per;
+        SELECT id,client_id,period,issue_date,issuer,recipient,total,status,external_id,number,sunat_status,message,version,updated_at INTO inv.id,inv.client_id,inv.period,inv.issue_date,inv.issuer,inv.recipient,inv.total,inv.status,inv.external_id,inv.number,inv.sunat_status,inv.message,inv.version,inv.updated_at FROM billing_invoices WHERE client_id=cid AND period=per;
         IF FOUND THEN RETURN j2f_billing_invoice(inv.id); END IF;
         preview:=j2f_billing_preview(cid,per);
         IF p_action='preview' THEN RETURN preview; END IF;
@@ -133,7 +133,7 @@ BEGIN
           l(vehicle_id integer,plate text,concept text,label text,period date,gross numeric,igv numeric);
         RETURN j2f_billing_invoice(iid);
     END IF;
-    SELECT * INTO STRICT inv FROM billing_invoices WHERE id=iid FOR UPDATE;
+    SELECT id,client_id,period,issue_date,issuer,recipient,total,status,external_id,number,sunat_status,message,version,updated_at INTO STRICT inv.id,inv.client_id,inv.period,inv.issue_date,inv.issuer,inv.recipient,inv.total,inv.status,inv.external_id,inv.number,inv.sunat_status,inv.message,inv.version,inv.updated_at FROM billing_invoices WHERE id=iid FOR UPDATE;
     IF p_action='get' THEN RETURN j2f_billing_invoice(iid); END IF;
     IF inv.version IS DISTINCT FROM (p_data->>'version')::integer THEN RAISE EXCEPTION 'La factura cambió. Consulta su estado'; END IF;
     IF p_action='claim_create' AND inv.status='reserved' THEN next_status:='creating';

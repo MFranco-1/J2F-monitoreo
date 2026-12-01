@@ -8,6 +8,8 @@ import { UserService } from '../../../core/services/user.service';
 import {
   Client,
   ClientImportResult,
+  ClientOrigin,
+  RucLookup,
   Vehicle,
   MasterKind,
   MasterForm,
@@ -15,7 +17,7 @@ import {
 } from '../../../shared/models/master-data.model';
 import { State } from '../../../shared/models/user.model';
 import { AuthService } from '../../../core/services/auth.service';
-import { firstError, validateForm } from '../../../shared/validation';
+import { firstError, rucError, validateForm } from '../../../shared/validation';
 import {
   normalizeClientName,
   phoneCountries,
@@ -50,8 +52,13 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   showModal = signal(false);
   saving = signal(false);
   importing = signal(false);
+  origin: ClientOrigin | '' = '';
+  checkingRuc = signal(false);
+  rucLookup = signal<RucLookup | null>(null);
+  rucMessage = signal('');
   importResult = signal<ClientImportResult | null>(null);
   private importRequest?: Subscription;
+  private rucRequest?: Subscription;
   editing = signal<MasterRecord | null>(null);
   error = signal('');
   success = signal('');
@@ -65,6 +72,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.profileSubscription = this.auth.profileChanges.subscribe(() => {
       this.resetImport();
+      this.resetRuc();
       this.showModal.set(false);
       this.editing.set(null);
       this.listRequestId++;
@@ -90,6 +98,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   select(kind: MasterKind): void {
     if (this.kind === kind) return;
     this.resetImport();
+    this.resetRuc();
     this.showModal.set(false);
     this.kind = kind;
     this.load();
@@ -100,7 +109,8 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     const requestId = ++this.listRequestId;
     this.loading.set(true);
     this.error.set('');
-    this.service.list<MasterRecord>(kind).subscribe({
+    const filters = kind === 'clients' ? { origin: this.origin || undefined } : {};
+    this.service.list<MasterRecord>(kind, filters).subscribe({
       next: (data) => {
         if (requestId !== this.listRequestId || kind !== this.kind) return;
         this.records.set(data[kind.replace('-', '_')] || []);
@@ -182,6 +192,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
 
   open(record: MasterRecord | null = null): void {
     if (!this.auth.isAdmin()) return;
+    this.resetRuc();
     this.editing.set(record);
     this.form = record ? { ...record } : { ...this.blank() };
     if (this.kind === 'clients' && record)
@@ -191,10 +202,13 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     this.showModal.set(true);
   }
   close(): void {
-    if (!this.saving()) this.showModal.set(false);
+    if (this.saving()) return;
+    this.resetRuc();
+    this.showModal.set(false);
   }
   ngOnDestroy(): void {
     this.resetImport();
+    this.resetRuc();
     this.profileSubscription?.unsubscribe();
     this.listRequestId++;
     this.referenceRequestId++;
@@ -203,6 +217,38 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     this.importRequest?.unsubscribe();
     this.importing.set(false);
     this.importResult.set(null);
+  }
+
+  resetRuc(): void {
+    this.rucRequest?.unsubscribe();
+    this.checkingRuc.set(false);
+    this.rucLookup.set(null);
+    this.rucMessage.set('');
+  }
+
+  consultRuc(): void {
+    if (!this.auth.isAdmin() || this.checkingRuc() || this.form.document_type !== 'RUC') return;
+    this.resetRuc();
+    const number = (this.form.document_number || '').trim();
+    const error = rucError(number);
+    if (error) {
+      this.rucMessage.set(error);
+      return;
+    }
+    this.checkingRuc.set(true);
+    this.rucRequest = this.service.lookupRuc(number).subscribe({
+      next: result => {
+        this.checkingRuc.set(false);
+        this.rucLookup.set(result);
+        this.form.document_number = number;
+        this.form.business_name = result.business_name;
+        if (result.address) this.form.address = result.address;
+      },
+      error: err => {
+        this.checkingRuc.set(false);
+        this.rucMessage.set(err?.error?.error || 'No se pudo consultar el RUC.');
+      },
+    });
   }
 
   importCoolbox(): void {
@@ -263,7 +309,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     );
   }
   save(): void {
-    if (!this.auth.isAdmin() || this.saving()) return;
+    if (!this.auth.isAdmin() || this.saving() || this.checkingRuc()) return;
     this.fieldErrors.set(
       validateForm(this.kind, this.form, !!this.editing(), this.editing() || undefined),
     );
@@ -281,6 +327,8 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     }
     const data = { ...this.form };
     delete data.verification;
+    delete data.origin;
+    if (this.rucLookup()) data.ruc_proof = this.rucLookup()?.proof;
     Reflect.deleteProperty(data, 'verification_json');
     this.saving.set(true);
     const item = this.editing();

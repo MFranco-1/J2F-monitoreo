@@ -19,6 +19,14 @@
   </div>
   <div class="toolbar">
     <span class="text-muted">{{ records().length }} registros</span>
+    <div class="action-buttons" *ngIf="kind === 'clients'">
+      <label for="client-origin">Origen del cliente</label>
+      <select id="client-origin" class="form-control" [(ngModel)]="origin" (ngModelChange)="load()">
+        <option value="">Todos</option>
+        <option value="J2F">J2F</option>
+        <option value="COOLBOX">COOLBOX</option>
+      </select>
+    </div>
     <div class="action-buttons" *ngIf="auth.isAdmin()">
       <button *ngIf="kind === 'clients'" class="btn-secondary" [disabled]="importing()" (click)="importCoolbox()">
         {{ importing() ? 'Importando clientes…' : 'Importar clientes de COOLBOX' }}
@@ -57,6 +65,7 @@
           <th>ID</th>
           <th>Nombre / Identificador</th>
           <th>Detalle</th>
+          <th *ngIf="kind === 'clients'">Origen</th>
           <th>Relación</th>
           <th>Estado</th>
           <th *ngIf="auth.isAdmin()">Acciones</th>
@@ -69,7 +78,13 @@
             <strong>{{ title(record) }}</strong
             ><small class="record-note" *ngIf="kind === 'vehicles'">{{ gpsLabel(record) }}</small>
           </td>
-          <td>{{ detail(record) || '—' }}</td>
+          <td>
+            {{ detail(record) || '—' }}
+            <small class="record-note" *ngIf="kind === 'clients' && record.document_type === 'RUC'">
+              {{ record.verification?.status === 'verified_api' ? 'RUC verificado' : 'RUC pendiente de verificación' }}
+            </small>
+          </td>
+          <td *ngIf="kind === 'clients'">{{ record.origin || '—' }}</td>
           <td>{{ record.client?.business_name || record.vehicle?.plate || '—' }}</td>
           <td>
             <span
@@ -93,7 +108,7 @@
           </td>
         </tr>
         <tr *ngIf="!records().length">
-          <td [attr.colspan]="auth.isAdmin() ? 6 : 5">
+          <td [attr.colspan]="5 + (auth.isAdmin() ? 1 : 0) + (kind === 'clients' ? 1 : 0)">
             <div class="empty-state"><p>No hay registros</p></div>
           </td>
         </tr>
@@ -113,7 +128,7 @@
         <div class="form-row">
           <div class="form-group">
             <label for="client-document-type">Tipo de documento *</label>
-            <select id="client-document-type" class="form-control" [(ngModel)]="form.document_type">
+            <select id="client-document-type" class="form-control" [(ngModel)]="form.document_type" (ngModelChange)="resetRuc()">
               <option
                 *ngIf="editing()?.document_type === 'Código interno'"
                 value="Código interno"
@@ -137,6 +152,7 @@
               id="client-document"
               class="form-control"
               [(ngModel)]="form.document_number"
+              (ngModelChange)="resetRuc()"
               [readonly]="isInternalDocument()"
               [attr.inputmode]="form.document_type === 'PASAPORTE' || form.document_type === 'CE' ? 'text' : 'numeric'"
               [maxlength]="
@@ -160,6 +176,18 @@
               fieldErrors()['document_number']
             }}</small>
           </div>
+        </div>
+        <div class="form-group" *ngIf="form.document_type === 'RUC' && (!editing() || editing()?.document_number !== form.document_number)">
+          <div class="action-buttons">
+            <button type="button" class="btn-secondary" [disabled]="checkingRuc() || saving()" (click)="consultRuc()">
+              {{ checkingRuc() ? 'Consultando…' : 'Consultar RUC' }}
+            </button>
+          </div>
+          <small class="field-error" *ngIf="rucMessage()" role="alert">{{ rucMessage() }}</small>
+          <small class="text-muted" *ngIf="rucLookup() as result" role="status">
+            RUC consultado en Decolecta{{ result.status ? ' · ' + result.status : '' }}{{ result.condition ? ' · ' + result.condition : '' }}
+          </small>
+          <small class="text-muted" *ngIf="!rucLookup()">Si guardas sin consultar, el RUC queda pendiente de verificación.</small>
         </div>
         <div class="form-group">
           <label for="client-name"

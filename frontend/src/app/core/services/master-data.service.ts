@@ -11,6 +11,7 @@ import {
   EventType,
   MasterForm,
   MasterRecord,
+  RucLookup,
 } from '../../shared/models/master-data.model';
 
 @Injectable({ providedIn: 'root' })
@@ -26,6 +27,9 @@ export class MasterDataService {
   }
   clients(active = true) {
     return this.list<Client>('clients', { active });
+  }
+  lookupRuc(number: string) {
+    return this.http.get<RucLookup>(`${this.base}/clients/ruc`, { params: { number } });
   }
   importCoolbox() {
     const url = `${this.base}/clients/import-coolbox`;
