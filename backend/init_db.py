@@ -13,6 +13,8 @@ if __name__ == "__main__":
         "02_catalogos.sql", "03_funciones.sql", "04_facturacion.sql", "05_servicios.sql",
         "06_venta_placas.sql", "07_planes_vendidos.sql", "08_importacion_clientes_coolbox.sql",
         "09_consulta_clientes_integracion.sql", "10_origen_clientes.sql",
+        "11_limite_login.sql",
+        "12_trazabilidad_clientes.sql",
     ]
     with psycopg2.connect(database_url().set(drivername="postgresql").render_as_string(hide_password=False)) as conn:
         for name in scripts:

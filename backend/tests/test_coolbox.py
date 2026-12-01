@@ -108,6 +108,11 @@ def test_failed_second_page_keeps_master_untouched_and_records_error(client, adm
     assert response.status_code == 502 and "503" in response.json["error"]
     assert calls == [1, 2, 2]
     bid = response.json["batch_id"]
+    entries = client.get("/api/master-data/clients/api-history", headers=admin).json["calls"]
+    traces = [entry for entry in entries if entry["batch_id"] == bid]
+    assert [(entry["page"], entry["attempt"], entry["outcome"], entry["http_status"]) for entry in traces] == [
+        (2, 2, "failed", 503), (2, 1, "failed", 503), (1, 1, "success", 200),
+    ]
     app.config["TEST_SQL"](f"""DO $$ BEGIN
         ASSERT EXISTS (SELECT FROM coolbox_import_batches WHERE id={bid} AND status='failed');
         ASSERT EXISTS (SELECT FROM coolbox_client_staging WHERE batch_id={bid} AND outcome='pending');
@@ -143,6 +148,7 @@ def test_import_requires_client_write_permission_before_contacting_coolbox(clien
     login = client.post("/api/auth/login", json={"identifier": user["email"], "password": user["password"]})
     headers = {"Authorization": "Bearer " + login.json["access_token"]}
     assert client.post(ROUTE, headers=headers).status_code == 403 and calls == []
+    assert client.get("/api/master-data/clients/api-history", headers=headers).status_code == 403
 
 
 def test_overlapping_imports_create_only_one_client(app, admin, source):

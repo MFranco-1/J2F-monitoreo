@@ -86,7 +86,9 @@ BEGIN
     INSERT INTO billing_invoices(client_id,service_vehicle_id,sale_start,period,recipient,issuer,total,created_by)
     VALUES(cid,vid,sale_start,per,summary->'recipient',p_data->'issuer',(summary->>'total')::numeric,p_user)
     RETURNING id INTO iid;
-    INSERT INTO billing_lines SELECT iid,l.* FROM jsonb_to_recordset(summary->'lines') AS
+    INSERT INTO billing_lines (invoice_id,vehicle_id,plate,concept,label,period,gross,igv)
+    SELECT iid,l.vehicle_id,l.plate,l.concept,l.label,l.period,l.gross,l.igv
+    FROM jsonb_to_recordset(summary->'lines') AS
         l(vehicle_id integer,plate text,concept text,label text,period date,gross numeric,igv numeric);
     RETURN j2f_billing_invoice(iid);
 END $$;

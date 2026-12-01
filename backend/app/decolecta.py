@@ -8,6 +8,7 @@ from urllib.request import Request, build_opener
 from flask import abort, current_app
 from itsdangerous import BadData, URLSafeTimedSerializer
 
+from app.client_api_trace import trace_client_call
 from app.database import invoke
 from app.fact_api import NoRedirect
 
@@ -48,43 +49,47 @@ def lookup_document(kind, number, actor, profile):
         f"{url}?{urlencode({'numero': number})}",
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
     )
-    try:
-        with build_opener(NoRedirect).open(request, timeout=8) as response:
-            data = json.load(response)
-    except HTTPError as error:
-        if error.code in (400, 404, 422):
-            abort(422, f"Decolecta no encontró el {kind} o lo considera inválido.")
-        if error.code in (401, 403):
-            abort(503, f"Decolecta rechazó el acceso a la consulta de {kind}.")
-        if error.code == 429:
-            abort(503, "Se alcanzó el límite de consultas. Reintenta más tarde.")
-        abort(503, f"Decolecta no está disponible para consultar este {kind}.")
-    except (OSError, URLError, ValueError):
-        abort(503, f"No se pudo consultar el {kind}. Reintenta más tarde.")
+    with trace_client_call(actor, profile, "Decolecta", kind) as trace:
+        try:
+            with build_opener(NoRedirect).open(request, timeout=8) as response:
+                trace['status'] = response.status
+                data = json.load(response)
+        except HTTPError as error:
+            trace['status'] = error.code
+            if error.code in (400, 404, 422):
+                abort(422, f"Decolecta no encontró el {kind} o lo considera inválido.")
+            if error.code in (401, 403):
+                abort(503, f"Decolecta rechazó el acceso a la consulta de {kind}.")
+            if error.code == 429:
+                abort(503, "Se alcanzó el límite de consultas. Reintenta más tarde.")
+            abort(503, f"Decolecta no está disponible para consultar este {kind}.")
+        except (OSError, URLError, ValueError):
+            abort(503, f"No se pudo consultar el {kind}. Reintenta más tarde.")
 
-    def field(key, max_length):
-        value = data.get(key)
-        return value.strip()[:max_length] if isinstance(value, str) else ""
+        def field(key, max_length):
+            value = data.get(key)
+            return value.strip()[:max_length] if isinstance(value, str) else ""
 
-    if not isinstance(data, dict) or data.get(number_field) != number:
-        abort(502, f"El proveedor devolvió un {kind} distinto o incompleto.")
-    name = field(name_field, 180)
-    if kind == "DNI" and not name:
-        name = " ".join(filter(None, (
-            field("first_name", 180), field("first_last_name", 180), field("second_last_name", 180)
-        )))[:180]
-    if not name:
-        abort(502, "El proveedor devolvió un nombre incompleto.")
-    status = field("estado", 80) if kind == "RUC" else ""
-    condition = field("condicion", 80) if kind == "RUC" else ""
-    address = (field("direccion", 255) or field("dirección", 255)) if kind == "RUC" else ""
-    return {
-        "business_name": name,
-        "address": address,
-        "status": status,
-        "condition": condition,
-        "proof": proof_serializer(kind).dumps([actor, profile, number, status, condition]),
-    }
+        if not isinstance(data, dict) or data.get(number_field) != number:
+            abort(502, f"El proveedor devolvió un {kind} distinto o incompleto.")
+        name = field(name_field, 180)
+        if kind == "DNI" and not name:
+            name = " ".join(filter(None, (
+                field("first_name", 180), field("first_last_name", 180), field("second_last_name", 180)
+            )))[:180]
+        if not name:
+            abort(502, "El proveedor devolvió un nombre incompleto.")
+        status = field("estado", 80) if kind == "RUC" else ""
+        condition = field("condicion", 80) if kind == "RUC" else ""
+        address = (field("direccion", 255) or field("dirección", 255)) if kind == "RUC" else ""
+        trace["success"] = True
+        return {
+            "business_name": name,
+            "address": address,
+            "status": status,
+            "condition": condition,
+            "proof": proof_serializer(kind).dumps([actor, profile, number, status, condition]),
+        }
 
 
 def client_verification(data, actor, profile):

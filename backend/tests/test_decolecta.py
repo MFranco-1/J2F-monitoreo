@@ -36,7 +36,9 @@ def provider(app, monkeypatch):
             calls.append(request.full_url)
             if reply.get("error"):
                 raise HTTPError(request.full_url, reply["error"], "Fallo de prueba", {}, None)
-            return io.BytesIO(json.dumps(reply).encode())
+            response = io.BytesIO(json.dumps(reply).encode())
+            response.status = 200
+            return response
 
     monkeypatch.setattr(decolecta, "build_opener", lambda *args: Opener())
     return calls, reply
@@ -63,6 +65,11 @@ def test_lookup_save_audit_and_duplicate(client, admin, provider):
     assert verification["audit"][0]["document_number"] == RUC
     assert client.get(LOOKUP, headers=admin, query_string={"number": RUC}).status_code == 409
     assert len(calls) == 1
+    trace = client.get("/api/master-data/clients/api-history", headers=admin).json["calls"][0]
+    assert (trace["provider"], trace["operation"], trace["outcome"], trace["http_status"]) == (
+        "Decolecta", "RUC", "success", 200
+    )
+    assert trace["duration_ms"] >= 0 and trace["started_at"]
     assert client.post(CLIENTS, headers=admin, json=dict(customer, document_number="20100055237")).status_code == 400
     record_id = response.json["record"]["id"]
     updated = client.put(f"{CLIENTS}{record_id}", headers=admin, json={"document_number": "20100055237"})
@@ -131,3 +138,9 @@ def test_dni_provider_permission_or_id_mismatch(client, admin, provider):
     reply.clear()
     reply.update(document_number="00003127", full_name="Nombre de prueba")
     assert client.get(DNI_LOOKUP, headers=admin, query_string={"number": DNI}).status_code == 502
+    entries = client.get("/api/master-data/clients/api-history", headers=admin).json["calls"][:2]
+    assert [(entry["outcome"], entry["http_status"]) for entry in entries] == [
+        ("failed", 200), ("failed", 403)
+    ]
+    assert all(DNI not in json.dumps(entry) and "Nombre de prueba" not in json.dumps(entry)
+               for entry in entries)

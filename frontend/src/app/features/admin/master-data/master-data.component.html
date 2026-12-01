@@ -28,12 +28,40 @@
       </select>
     </div>
     <div class="action-buttons" *ngIf="auth.isAdmin()">
+      <button *ngIf="kind === 'clients'" class="btn-secondary" (click)="loadApiHistory()">
+        {{ apiHistoryVisible() ? 'Actualizar actividad de API' : 'Actividad de API' }}
+      </button>
       <button *ngIf="kind === 'clients'" class="btn-secondary" [disabled]="importing()" (click)="importCoolbox()">
         {{ importing() ? 'Importando clientes…' : 'Importar clientes de COOLBOX' }}
       </button>
       <button class="btn-primary" (click)="open()">+ Nuevo</button>
     </div>
   </div>
+  @if (kind === 'clients' && auth.isAdmin() && apiHistoryVisible()) {
+    <div class="table-container">
+      <p class="text-muted" role="status">Últimas 30 llamadas · Hora de Lima</p>
+      @if (apiHistoryLoading()) { <p role="status">Cargando actividad…</p> }
+      @else if (apiHistoryError()) { <p class="alert-banner alert-error" role="alert">{{ apiHistoryError() }}</p> }
+      @else if (!apiCalls().length) { <p>No hay consultas registradas.</p> }
+      @else {
+        <table class="data-table">
+          <thead><tr><th>Inicio</th><th>Proveedor</th><th>Consulta</th><th>Duración</th><th>HTTP</th><th>Resultado</th></tr></thead>
+          <tbody>
+            @for (call of apiCalls(); track call.id) {
+              <tr>
+                <td>{{ call.started_at | date:'dd/MM/yyyy HH:mm:ss':'-0500' }}</td>
+                <td>{{ call.provider }}</td>
+                <td>{{ call.batch_id === null ? call.operation : 'Lote ' + call.batch_id + ' · Página ' + call.page + ' · Intento ' + call.attempt }}</td>
+                <td>{{ call.duration_ms === null ? '—' : call.duration_ms + ' ms' }}</td>
+                <td>{{ call.http_status ?? '—' }}</td>
+                <td>{{ call.outcome === 'success' ? 'Exitosa' : call.outcome === 'failed' ? 'Fallida' : 'Sin finalizar' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    </div>
+  }
   @if (importResult(); as result) {
     <div class="import-result" role="status">
       <strong>Importación de COOLBOX · Lote {{ result.batch_id }}</strong>

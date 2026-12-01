@@ -6,6 +6,7 @@ import {
   MasterKind,
   Client,
   ClientImportResult,
+  ClientApiCall,
   Vehicle,
   GpsDevice,
   EventType,
@@ -28,6 +29,9 @@ export class MasterDataService {
   }
   clients(active = true) {
     return this.list<Client>('clients', { active });
+  }
+  clientApiHistory() {
+    return this.http.get<{ calls: ClientApiCall[] }>(`${this.base}/clients/api-history`);
   }
   lookupDocument(kind: LookupDocumentType, number: string) {
     return this.http.get<DocumentLookup>(`${this.base}/clients/${kind.toLowerCase()}`, { params: { number } });

@@ -30,6 +30,8 @@ Los archivos de `database/` se aplican en orden: `01_esquema.sql` crea las tabla
 
 Para instalar desde una terminal con `DATABASE_URL` definida, usa `python init_db.py` desde `backend/` **solo en una base vacía**. Para actualizar una instalación compatible con las tablas existentes, usa `python init_db.py --existing`. Para crear el primer administrador en una instalación sin usuarios, usa `python create_admin.py`.
 
+El inicio de sesión permite cinco intentos por cuenta en una ventana de quince minutos, compartidos entre correo y DNI. Al alcanzar el límite, la API devuelve `429` con `Retry-After`. Puedes ajustar los valores con `LOGIN_ATTEMPT_LIMIT` y `LOGIN_WINDOW_SECONDS`. Aplica `database/11_limite_login.sql` antes de desplegar el backend actualizado.
+
 ### Importación manual de COOLBOX
 
 En una base existente, aplica `database/08_importacion_clientes_coolbox.sql` en el esquema de J2F. Registra los intentos en `coolbox_import_batches` y las filas recibidas en `coolbox_client_staging`. El maestro se actualiza al recibir la última página. Un fallo del proveedor queda en el lote y conserva intactas las fichas locales.
@@ -38,7 +40,9 @@ Configura `COOLBOX_API_KEY` en el archivo privado `.env.local` para uso local o 
 
 En **Datos maestros → Clientes**, un perfil con permiso de administración puede pulsar **Importar clientes de COOLBOX**. El resultado indica los nuevos, actualizados, sin cambios y rechazados, con la página y el motivo de cada rechazo. Un documento de otro tipo con el mismo número requiere revisión. Repetir la importación con los mismos datos deja el maestro igual.
 
-El filtro **Origen del cliente** identifica cómo se creó cada ficha. El procedimiento `j2f_coolbox_apply` prepara el lote en una tabla temporal, incorpora los cambios con `MERGE` y guarda el resultado por fila en `coolbox_client_staging`. Si el mismo documento llega varias veces en un lote, se conserva la primera fila válida. Una copia idéntica queda sin cambios y una copia contradictoria queda rechazada.
+El filtro **Origen del cliente** identifica cómo se creó cada ficha. El procedimiento `j2f_coolbox_apply` clasifica el lote con expresiones `WITH`, aplica los cambios con `MERGE` y registra el resultado por fila en `coolbox_client_staging`. Si el mismo documento llega varias veces en un lote, se conserva la primera fila válida. Una copia idéntica queda sin cambios y una copia contradictoria queda rechazada.
+
+**Datos maestros → Clientes → Actividad de API** muestra para el administrador las 30 llamadas externas más recientes de COOLBOX y Decolecta. La bitácora guarda el horario de inicio, la duración, el código HTTP cuando lo hay y el resultado. Cada reintento de COOLBOX tiene su propio registro con lote y página. La bitácora omite documentos, credenciales y cuerpos de respuesta. Las llamadas sin confirmación final aparecen como **Sin finalizar**.
 
 ### Consulta de RUC y DNI
 

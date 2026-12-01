@@ -1,6 +1,6 @@
 import { runtimeCatalog } from '../../../core/runtime-catalog';
 import { Component, OnInit, OnDestroy, inject, signal } from '@angular/core';
-import { NgFor, NgIf } from '@angular/common';
+import { DatePipe, NgFor, NgIf } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { forkJoin, Subscription } from 'rxjs';
 import { MasterDataService } from '../../../core/services/master-data.service';
@@ -8,6 +8,7 @@ import { UserService } from '../../../core/services/user.service';
 import {
   Client,
   ClientImportResult,
+  ClientApiCall,
   ClientOrigin,
   DocumentLookup,
   Vehicle,
@@ -27,7 +28,7 @@ import {
 @Component({
   selector: 'app-master-data',
   standalone: true,
-  imports: [NgFor, NgIf, FormsModule],
+  imports: [DatePipe, NgFor, NgIf, FormsModule],
   templateUrl: './master-data.component.html',
   styleUrl: './master-data.component.scss',
 })
@@ -57,6 +58,11 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   documentLookup = signal<DocumentLookup | null>(null);
   documentMessage = signal('');
   importResult = signal<ClientImportResult | null>(null);
+  apiHistoryVisible = signal(false);
+  apiCalls = signal<ClientApiCall[]>([]);
+  apiHistoryError = signal('');
+  apiHistoryLoading = signal(false);
+  private historyRequest?: Subscription;
   private importRequest?: Subscription;
   private documentRequest?: Subscription;
   editing = signal<MasterRecord | null>(null);
@@ -217,6 +223,29 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     this.importRequest?.unsubscribe();
     this.importing.set(false);
     this.importResult.set(null);
+    this.historyRequest?.unsubscribe();
+    this.apiHistoryVisible.set(false);
+    this.apiCalls.set([]);
+    this.apiHistoryError.set('');
+    this.apiHistoryLoading.set(false);
+  }
+
+  loadApiHistory(): void {
+    if (!this.auth.isAdmin() || this.kind !== 'clients') return;
+    this.historyRequest?.unsubscribe();
+    this.apiHistoryVisible.set(true);
+    this.apiHistoryLoading.set(true);
+    this.apiHistoryError.set('');
+    this.historyRequest = this.service.clientApiHistory().subscribe({
+      next: ({ calls }) => {
+        this.apiCalls.set(calls);
+        this.apiHistoryLoading.set(false);
+      },
+      error: err => {
+        this.apiHistoryError.set(err?.error?.error || 'No se pudo cargar la actividad de API.');
+        this.apiHistoryLoading.set(false);
+      },
+    });
   }
 
   resetDocumentLookup(): void {

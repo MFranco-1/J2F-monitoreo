@@ -47,6 +47,18 @@ export interface ClientImportResult {
     reason: string;
   }[];
 }
+export interface ClientApiCall {
+  id: number;
+  provider: 'COOLBOX' | 'Decolecta';
+  operation: 'import_page' | 'RUC' | 'DNI';
+  batch_id: number | null;
+  page: number | null;
+  attempt: number;
+  started_at: string;
+  duration_ms: number | null;
+  http_status: number | null;
+  outcome: 'running' | 'success' | 'failed';
+}
 export interface Vehicle {
   id: number;
   client_id: number;

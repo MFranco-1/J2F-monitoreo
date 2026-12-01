@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+from hashlib import sha256
 from secrets import compare_digest
 
 from flask import Blueprint, Response, abort, current_app, request
@@ -61,11 +62,30 @@ def login():
     data = body()
     if not isinstance(data.get("identifier"), str) or not isinstance(data.get("password"), str):
         abort(400, "Ingresa identificador y contraseña")
+    if len(data["identifier"]) > 320 or len(data["password"]) > 1024:
+        abort(400, "Identificador o contraseña demasiado largos")
     user = invoke("j2f_auth", "lookup", {"identifier": data["identifier"].strip()})
+    if user:
+        # Correo y DNI consumen los intentos de la misma cuenta.
+        bucket = f"user:{user['id']}"
+    else:
+        address = sha256((request.remote_addr or "").encode()).hexdigest()
+        bucket = f"unknown:{address}"
+    limit = invoke("j2f_reserve_login", bucket, current_app.config["LOGIN_ATTEMPT_LIMIT"],
+                   current_app.config["LOGIN_WINDOW_SECONDS"])
+    if "retry_after" in limit:
+        seconds = limit["retry_after"]
+        return (
+            {"error": f"Demasiados intentos. Vuelve a intentar en {seconds} segundos."},
+            429,
+            {"Retry-After": str(seconds)},
+        )
     password_hash = user["password_hash"] if user else UNKNOWN_USER_HASH
     if not check_password_hash(password_hash, data["password"]) or not user:
         abort(401, "Credenciales inválidas")
-    return tokens(invoke("j2f_auth", "login", {"user_id": user["id"]}))
+    session = invoke("j2f_auth", "login", {"user_id": user["id"]})
+    invoke("j2f_clear_login", bucket, limit["ticket"])
+    return tokens(session)
 
 @api.post("/auth/select-profile")
 @jwt_required()
@@ -212,6 +232,12 @@ def list_clients():
 
     # La integración recibe los campos del convenio, incluso si la petición incluye un JWT.
     return invoke("j2f_export_clients")
+
+
+@api.get("/master-data/clients/api-history")
+@jwt_required()
+def client_api_history():
+    return invoke("j2f_client_api_history", *context())
 
 
 @api.get("/master-data/clients/ruc", defaults={"kind": "RUC"})
