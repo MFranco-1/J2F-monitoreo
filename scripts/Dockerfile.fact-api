@@ -17,7 +17,7 @@ RUN git apply /tmp/j2f.patch && rm -rf .git && rm -f .env \
     && chown -R www-data:www-data storage bootstrap/cache \
     && mkdir -p storage/app/private/certificado \
     && ln -s /etc/secrets/certificado.pem storage/app/private/certificado/certificado.pem
-# Administrar el emisor por consola.
-RUN printf '%s\n' '<LocationMatch "^/(?!index[.]php$|api/v1/(companies/[0-9]+/?$|invoices(/|$)))">' 'Require all denied' '</LocationMatch>' > /etc/apache2/conf-available/j2f-api.conf \
+# Exponer el diagnóstico, el login y las rutas de facturación que usa J2F.
+RUN printf '%s\n' '<LocationMatch "^/(?!index[.]php$|api/(system/info|auth/login)$|api/v1/(companies/[0-9]+/?$|invoices(/|$)))">' 'Require all denied' '</LocationMatch>' > /etc/apache2/conf-available/j2f-api.conf \
     && a2enconf j2f-api
 ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr
