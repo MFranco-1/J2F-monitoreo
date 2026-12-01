@@ -214,12 +214,13 @@ def list_clients():
     return invoke("j2f_export_clients")
 
 
-@api.get("/master-data/clients/ruc")
+@api.get("/master-data/clients/ruc", defaults={"kind": "RUC"})
+@api.get("/master-data/clients/dni", defaults={"kind": "DNI"})
 @jwt_required()
-def client_ruc():
-    from app.decolecta import lookup_ruc
+def client_document(kind):
+    from app.decolecta import lookup_document
 
-    return lookup_ruc(request.args.get("number", "").strip(), *context())
+    return lookup_document(kind, request.args.get("number", "").strip(), *context())
 
 
 @api.route("/master-data/<resource>/", defaults={"record_id": None}, methods=["GET", "POST"])

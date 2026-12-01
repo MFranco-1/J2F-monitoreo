@@ -80,8 +80,8 @@
           </td>
           <td>
             {{ detail(record) || '—' }}
-            <small class="record-note" *ngIf="kind === 'clients' && record.document_type === 'RUC'">
-              {{ record.verification?.status === 'verified_api' ? 'RUC verificado' : 'RUC pendiente de verificación' }}
+            <small class="record-note" *ngIf="kind === 'clients' && (record.document_type === 'RUC' || record.document_type === 'DNI')">
+              {{ record.document_type }} {{ record.verification?.status === 'verified_api' ? 'verificado' : 'pendiente de verificación' }}
             </small>
           </td>
           <td *ngIf="kind === 'clients'">{{ record.origin || '—' }}</td>
@@ -128,7 +128,7 @@
         <div class="form-row">
           <div class="form-group">
             <label for="client-document-type">Tipo de documento *</label>
-            <select id="client-document-type" class="form-control" [(ngModel)]="form.document_type" (ngModelChange)="resetRuc()">
+            <select id="client-document-type" class="form-control" [(ngModel)]="form.document_type" (ngModelChange)="resetDocumentLookup()">
               <option
                 *ngIf="editing()?.document_type === 'Código interno'"
                 value="Código interno"
@@ -152,7 +152,7 @@
               id="client-document"
               class="form-control"
               [(ngModel)]="form.document_number"
-              (ngModelChange)="resetRuc()"
+              (ngModelChange)="resetDocumentLookup()"
               [readonly]="isInternalDocument()"
               [attr.inputmode]="form.document_type === 'PASAPORTE' || form.document_type === 'CE' ? 'text' : 'numeric'"
               [maxlength]="
@@ -177,21 +177,21 @@
             }}</small>
           </div>
         </div>
-        <div class="form-group" *ngIf="form.document_type === 'RUC' && (!editing() || editing()?.document_number !== form.document_number)">
+        <div class="form-group" *ngIf="(form.document_type === 'RUC' || form.document_type === 'DNI') && (!editing() || editing()?.document_number !== form.document_number || editing()?.document_type !== form.document_type)">
           <div class="action-buttons">
-            <button type="button" class="btn-secondary" [disabled]="checkingRuc() || saving()" (click)="consultRuc()">
-              {{ checkingRuc() ? 'Consultando…' : 'Consultar RUC' }}
+            <button type="button" class="btn-secondary" [disabled]="checkingDocument() || saving()" (click)="consultDocument()">
+              {{ checkingDocument() ? 'Consultando…' : 'Consultar ' + form.document_type }}
             </button>
           </div>
-          <small class="field-error" *ngIf="rucMessage()" role="alert">{{ rucMessage() }}</small>
-          <small class="text-muted" *ngIf="rucLookup() as result" role="status">
-            RUC consultado en Decolecta{{ result.status ? ' · ' + result.status : '' }}{{ result.condition ? ' · ' + result.condition : '' }}
+          <small class="field-error" *ngIf="documentMessage()" role="alert">{{ documentMessage() }}</small>
+          <small class="text-muted" *ngIf="documentLookup() as result" role="status">
+            {{ form.document_type }} consultado en Decolecta{{ result.status ? ' · ' + result.status : '' }}{{ result.condition ? ' · ' + result.condition : '' }}
           </small>
-          <small class="text-muted" *ngIf="!rucLookup()">Si guardas sin consultar, el RUC queda pendiente de verificación.</small>
+          <small class="text-muted" *ngIf="!documentLookup()">Si guardas sin consultar, el documento queda pendiente de verificación.</small>
         </div>
         <div class="form-group">
           <label for="client-name"
-            >{{ form.document_type === 'RUC' ? 'Razón social' : 'Nombre / razón social' }} *</label
+            >{{ form.document_type === 'RUC' ? 'Razón social' : form.document_type === 'DNI' ? 'Nombre completo' : 'Nombre / razón social' }} *</label
           >
           <input
             id="client-name"

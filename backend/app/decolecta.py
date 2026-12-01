@@ -1,4 +1,4 @@
-"""Consulta RUC y acredita el resultado al guardar desde el formulario."""
+"""Consulta documentos y acredita el resultado al guardar el cliente."""
 import json
 import re
 from urllib.error import HTTPError, URLError
@@ -12,28 +12,40 @@ from app.database import invoke
 from app.fact_api import NoRedirect
 
 RUC_URL = "https://api.decolecta.com/v1/sunat/ruc"
+DNI_URL = "https://api.decolecta.com/v1/reniec/dni"
 RUC_WEIGHTS = (5, 4, 3, 2, 7, 6, 5, 4, 3, 2)
 PROOF_LIFETIME = 15 * 60
 
 
-def proof_serializer():
-    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="j2f-decolecta-ruc")
+def proof_serializer(kind):
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt=f"j2f-decolecta-{kind.lower()}")
 
 
-def lookup_ruc(number, actor, profile):
+def validate_ruc(number):
     if not re.fullmatch(r"(10|15|16|17|20)[0-9]{9}", number):
         abort(400, "Ingresa un RUC válido de 11 dígitos.")
     total = sum(int(digit) * weight for digit, weight in zip(number, RUC_WEIGHTS))
     if (11 - total % 11) % 10 != int(number[-1]):
         abort(400, "El dígito verificador del RUC no es válido.")
+
+
+def lookup_document(kind, number, actor, profile):
+    if kind == "RUC":
+        validate_ruc(number)
+        url, number_field, name_field = RUC_URL, "numero_documento", "razon_social"
+    else:
+        if not re.fullmatch(r"[0-9]{8}", number):
+            abort(400, "Ingresa un DNI válido de 8 dígitos.")
+        url, number_field, name_field = DNI_URL, "document_number", "full_name"
+    # La rutina existente comprueba la unicidad del número para cualquier tipo.
     if invoke("j2f_client_ruc_exists", actor, profile, number):
         abort(409, "Ya existe un cliente con ese número de documento.")
 
     token = current_app.config["DECOLECTA_API_TOKEN"]
     if not token:
-        abort(503, "La consulta de RUC no está configurada.")
+        abort(503, f"La consulta de {kind} no está configurada.")
     request = Request(
-        f"{RUC_URL}?{urlencode({'numero': number})}",
+        f"{url}?{urlencode({'numero': number})}",
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
     )
     try:
@@ -41,55 +53,64 @@ def lookup_ruc(number, actor, profile):
             data = json.load(response)
     except HTTPError as error:
         if error.code in (400, 404, 422):
-            abort(422, "Decolecta no encontró el RUC o lo considera inválido.")
+            abort(422, f"Decolecta no encontró el {kind} o lo considera inválido.")
+        if error.code in (401, 403):
+            abort(503, f"Decolecta rechazó el acceso a la consulta de {kind}.")
         if error.code == 429:
-            abort(503, "Se alcanzó el límite de consultas de RUC. Reintenta más tarde.")
-        abort(503, "Decolecta no está disponible para consultar este RUC.")
+            abort(503, "Se alcanzó el límite de consultas. Reintenta más tarde.")
+        abort(503, f"Decolecta no está disponible para consultar este {kind}.")
     except (OSError, URLError, ValueError):
-        abort(503, "No se pudo consultar el RUC. Reintenta más tarde.")
+        abort(503, f"No se pudo consultar el {kind}. Reintenta más tarde.")
 
     def field(key, max_length):
         value = data.get(key)
         return value.strip()[:max_length] if isinstance(value, str) else ""
 
-    if not isinstance(data, dict) or data.get("numero_documento") != number:
-        abort(502, "El proveedor devolvió un RUC distinto o incompleto.")
-    name = field("razon_social", 180)
+    if not isinstance(data, dict) or data.get(number_field) != number:
+        abort(502, f"El proveedor devolvió un {kind} distinto o incompleto.")
+    name = field(name_field, 180)
+    if kind == "DNI" and not name:
+        name = " ".join(filter(None, (
+            field("first_name", 180), field("first_last_name", 180), field("second_last_name", 180)
+        )))[:180]
     if not name:
-        abort(502, "El proveedor devolvió una razón social incompleta.")
-    status = field("estado", 80)
-    condition = field("condicion", 80)
+        abort(502, "El proveedor devolvió un nombre incompleto.")
+    status = field("estado", 80) if kind == "RUC" else ""
+    condition = field("condicion", 80) if kind == "RUC" else ""
+    address = (field("direccion", 255) or field("dirección", 255)) if kind == "RUC" else ""
     return {
         "business_name": name,
-        "address": field("direccion", 255) or field("dirección", 255),
+        "address": address,
         "status": status,
         "condition": condition,
-        "proof": proof_serializer().dumps([actor, profile, number, status, condition]),
+        "proof": proof_serializer(kind).dumps([actor, profile, number, status, condition]),
     }
 
 
 def client_verification(data, actor, profile):
-    proof = data.pop("ruc_proof", None)
+    legacy_proof = data.pop("ruc_proof", None)
+    proof = data.pop("document_proof", legacy_proof)
     if proof is None:
         return
-    if not isinstance(proof, str) or len(proof) > 2048:
-        abort(400, "Vuelve a consultar el RUC antes de guardar.")
+    kind = data.get("document_type")
+    if kind not in ("RUC", "DNI") or not isinstance(proof, str) or len(proof) > 2048:
+        abort(400, "Vuelve a consultar el documento antes de guardar.")
     try:
-        saved_actor, saved_profile, number, status, condition = proof_serializer().loads(
+        saved_actor, saved_profile, number, status, condition = proof_serializer(kind).loads(
             proof, max_age=PROOF_LIFETIME
         )
     except (BadData, ValueError, TypeError):
-        abort(400, "Vuelve a consultar el RUC antes de guardar.")
+        abort(400, "Vuelve a consultar el documento antes de guardar.")
     if (
         (saved_actor, saved_profile) != (actor, profile)
-        or data.get("document_type") != "RUC"
         or data.get("document_number") != number
     ):
-        abort(400, "La consulta no corresponde al RUC que estás guardando.")
+        abort(400, "La consulta no corresponde al documento que estás guardando.")
     data["verification"] = {
         "status": "verified_api",
         "source": "Decolecta",
         "document_number": number,
-        "sunat_status": status,
-        "sunat_condition": condition,
+        "document_type": kind,
     }
+    if kind == "RUC":
+        data["verification"].update(sunat_status=status, sunat_condition=condition)

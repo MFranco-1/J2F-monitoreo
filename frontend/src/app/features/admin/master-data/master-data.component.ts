@@ -9,7 +9,7 @@ import {
   Client,
   ClientImportResult,
   ClientOrigin,
-  RucLookup,
+  DocumentLookup,
   Vehicle,
   MasterKind,
   MasterForm,
@@ -53,12 +53,12 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   saving = signal(false);
   importing = signal(false);
   origin: ClientOrigin | '' = '';
-  checkingRuc = signal(false);
-  rucLookup = signal<RucLookup | null>(null);
-  rucMessage = signal('');
+  checkingDocument = signal(false);
+  documentLookup = signal<DocumentLookup | null>(null);
+  documentMessage = signal('');
   importResult = signal<ClientImportResult | null>(null);
   private importRequest?: Subscription;
-  private rucRequest?: Subscription;
+  private documentRequest?: Subscription;
   editing = signal<MasterRecord | null>(null);
   error = signal('');
   success = signal('');
@@ -72,7 +72,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.profileSubscription = this.auth.profileChanges.subscribe(() => {
       this.resetImport();
-      this.resetRuc();
+      this.resetDocumentLookup();
       this.showModal.set(false);
       this.editing.set(null);
       this.listRequestId++;
@@ -98,7 +98,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   select(kind: MasterKind): void {
     if (this.kind === kind) return;
     this.resetImport();
-    this.resetRuc();
+    this.resetDocumentLookup();
     this.showModal.set(false);
     this.kind = kind;
     this.load();
@@ -192,7 +192,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
 
   open(record: MasterRecord | null = null): void {
     if (!this.auth.isAdmin()) return;
-    this.resetRuc();
+    this.resetDocumentLookup();
     this.editing.set(record);
     this.form = record ? { ...record } : { ...this.blank() };
     if (this.kind === 'clients' && record)
@@ -203,12 +203,12 @@ export class MasterDataComponent implements OnInit, OnDestroy {
   }
   close(): void {
     if (this.saving()) return;
-    this.resetRuc();
+    this.resetDocumentLookup();
     this.showModal.set(false);
   }
   ngOnDestroy(): void {
     this.resetImport();
-    this.resetRuc();
+    this.resetDocumentLookup();
     this.profileSubscription?.unsubscribe();
     this.listRequestId++;
     this.referenceRequestId++;
@@ -219,34 +219,36 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     this.importResult.set(null);
   }
 
-  resetRuc(): void {
-    this.rucRequest?.unsubscribe();
-    this.checkingRuc.set(false);
-    this.rucLookup.set(null);
-    this.rucMessage.set('');
+  resetDocumentLookup(): void {
+    this.documentRequest?.unsubscribe();
+    this.checkingDocument.set(false);
+    this.documentLookup.set(null);
+    this.documentMessage.set('');
   }
 
-  consultRuc(): void {
-    if (!this.auth.isAdmin() || this.checkingRuc() || this.form.document_type !== 'RUC') return;
-    this.resetRuc();
+  consultDocument(): void {
+    const kind = this.form.document_type;
+    if (!this.auth.isAdmin() || this.checkingDocument() || (kind !== 'RUC' && kind !== 'DNI')) return;
+    this.resetDocumentLookup();
     const number = (this.form.document_number || '').trim();
-    const error = rucError(number);
+    const error = kind === 'RUC' ? rucError(number)
+      : /^[0-9]{8}$/.test(number) ? '' : 'El DNI debe contener exactamente 8 dígitos';
     if (error) {
-      this.rucMessage.set(error);
+      this.documentMessage.set(error);
       return;
     }
-    this.checkingRuc.set(true);
-    this.rucRequest = this.service.lookupRuc(number).subscribe({
+    this.checkingDocument.set(true);
+    this.documentRequest = this.service.lookupDocument(kind, number).subscribe({
       next: result => {
-        this.checkingRuc.set(false);
-        this.rucLookup.set(result);
+        this.checkingDocument.set(false);
+        this.documentLookup.set(result);
         this.form.document_number = number;
         this.form.business_name = result.business_name;
         if (result.address) this.form.address = result.address;
       },
       error: err => {
-        this.checkingRuc.set(false);
-        this.rucMessage.set(err?.error?.error || 'No se pudo consultar el RUC.');
+        this.checkingDocument.set(false);
+        this.documentMessage.set(err?.error?.error || 'No se pudo consultar el documento.');
       },
     });
   }
@@ -309,7 +311,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     );
   }
   save(): void {
-    if (!this.auth.isAdmin() || this.saving() || this.checkingRuc()) return;
+    if (!this.auth.isAdmin() || this.saving() || this.checkingDocument()) return;
     this.fieldErrors.set(
       validateForm(this.kind, this.form, !!this.editing(), this.editing() || undefined),
     );
@@ -328,7 +330,7 @@ export class MasterDataComponent implements OnInit, OnDestroy {
     const data = { ...this.form };
     delete data.verification;
     delete data.origin;
-    if (this.rucLookup()) data.ruc_proof = this.rucLookup()?.proof;
+    if (this.documentLookup()) data.document_proof = this.documentLookup()?.proof;
     Reflect.deleteProperty(data, 'verification_json');
     this.saving.set(true);
     const item = this.editing();

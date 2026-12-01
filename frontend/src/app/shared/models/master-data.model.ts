@@ -9,7 +9,8 @@ export interface ClientVerification {
   audit?: ClientVerification[];
 }
 export type ClientOrigin = 'J2F' | 'COOLBOX';
-export interface RucLookup {
+export type LookupDocumentType = 'RUC' | 'DNI';
+export interface DocumentLookup {
   business_name: string;
   address: string;
   status: string;
@@ -92,5 +93,5 @@ export type MasterRecord = Partial<Client & Vehicle & GpsDevice & EventType> & {
 export type MasterForm = Omit<Partial<MasterRecord>, 'client_id' | 'vehicle_id'> & {
   client_id?: number | null;
   vehicle_id?: number | null;
-  ruc_proof?: string;
+  document_proof?: string;
 };

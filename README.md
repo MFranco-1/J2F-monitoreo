@@ -40,9 +40,9 @@ En **Datos maestros → Clientes**, un perfil con permiso de administración pue
 
 El filtro **Origen del cliente** identifica cómo se creó cada ficha. El procedimiento `j2f_coolbox_apply` prepara el lote en una tabla temporal, incorpora los cambios con `MERGE` y guarda el resultado por fila en `coolbox_client_staging`. Si el mismo documento llega varias veces en un lote, se conserva la primera fila válida. Una copia idéntica queda sin cambios y una copia contradictoria queda rechazada.
 
-### Consulta de RUC
+### Consulta de RUC y DNI
 
-Configura `DECOLECTA_API_TOKEN` en las variables privadas de Flask en local o en **Render → j2f-backend → Environment**. En el formulario de Clientes, **Consultar RUC** trae la razón social y la dirección disponibles, y muestra el estado y la condición. Al guardar, J2F registra el resultado para ese RUC. El ingreso manual queda pendiente de verificación. El filtro de origen se puede usar con ambas modalidades.
+Configura `DECOLECTA_API_TOKEN` en las variables privadas de Flask en local o en **Render → j2f-backend → Environment**. En el formulario de Clientes, **Consultar RUC** trae la razón social y la dirección disponibles, y muestra el estado y la condición. **Consultar DNI** trae el nombre completo si la cuenta de Decolecta tiene acceso al servicio. Al guardar, J2F registra el resultado para ese documento. El ingreso manual queda pendiente de verificación. El filtro de origen se puede usar con ambas modalidades.
 
 ### Consulta de clientes desde COOLBOX
 

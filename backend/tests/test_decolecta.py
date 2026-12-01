@@ -10,6 +10,8 @@ from app import decolecta
 LOOKUP = "/api/master-data/clients/ruc"
 CLIENTS = "/api/master-data/clients/"
 RUC = "20601030013"
+DNI = "00003126"
+DNI_LOOKUP = "/api/master-data/clients/dni"
 
 
 @pytest.fixture
@@ -26,7 +28,10 @@ def provider(app, monkeypatch):
 
     class Opener:
         def open(self, request, timeout):
-            assert request.full_url == f"https://api.decolecta.com/v1/sunat/ruc?numero={RUC}"
+            assert request.full_url in (
+                f"https://api.decolecta.com/v1/sunat/ruc?numero={RUC}",
+                f"https://api.decolecta.com/v1/reniec/dni?numero={DNI}",
+            )
             assert request.get_header("Authorization") == "Bearer token-ficticio"
             calls.append(request.full_url)
             if reply.get("error"):
@@ -93,3 +98,36 @@ def test_user_email_uniqueness_ignores_case(client, admin):
     duplicate = dict(user, dni="76661232", email="registroprueba@EXAMPLE.TEST")
     response = client.post("/api/users/", headers=admin, json=duplicate)
     assert response.status_code == 409 and "correo" in response.json["error"]
+
+
+def test_dni_lookup_save_and_refuse_reused_proof(client, admin, provider):
+    calls, reply = provider
+    reply.clear()
+    reply.update(document_number=DNI, first_name="Rosa", first_last_name="Pérez",
+                 second_last_name="López", direccion="No corresponde a DNI")
+    assert client.get(DNI_LOOKUP, headers=admin, query_string={"number": "123"}).status_code == 400
+    assert calls == []
+    lookup = client.get(DNI_LOOKUP, headers=admin, query_string={"number": DNI})
+    assert lookup.status_code == 200, lookup.json
+    assert (lookup.json["business_name"], lookup.json["address"]) == ("Rosa Pérez López", "")
+    customer = {
+        "document_type": "DNI", "document_number": DNI,
+        "business_name": lookup.json["business_name"], "document_proof": lookup.json["proof"],
+    }
+    assert client.post(CLIENTS, headers=admin, json=dict(customer, document_type="RUC")).status_code == 400
+    saved = client.post(CLIENTS, headers=admin, json=customer)
+    assert saved.status_code == 201, saved.json
+    verification = saved.json["record"]["verification"]
+    assert verification["status"] == "verified_api" and verification["document_type"] == "DNI"
+    assert client.get(DNI_LOOKUP, headers=admin, query_string={"number": DNI}).status_code == 409
+    assert len(calls) == 1
+    assert client.delete(f"{CLIENTS}{saved.json['record']['id']}", headers=admin).status_code == 200
+
+
+def test_dni_provider_permission_or_id_mismatch(client, admin, provider):
+    _, reply = provider
+    reply["error"] = 403
+    assert client.get(DNI_LOOKUP, headers=admin, query_string={"number": DNI}).status_code == 503
+    reply.clear()
+    reply.update(document_number="00003127", full_name="Nombre de prueba")
+    assert client.get(DNI_LOOKUP, headers=admin, query_string={"number": DNI}).status_code == 502

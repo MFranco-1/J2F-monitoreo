@@ -11,7 +11,8 @@ import {
   EventType,
   MasterForm,
   MasterRecord,
-  RucLookup,
+  DocumentLookup,
+  LookupDocumentType,
 } from '../../shared/models/master-data.model';
 
 @Injectable({ providedIn: 'root' })
@@ -28,8 +29,8 @@ export class MasterDataService {
   clients(active = true) {
     return this.list<Client>('clients', { active });
   }
-  lookupRuc(number: string) {
-    return this.http.get<RucLookup>(`${this.base}/clients/ruc`, { params: { number } });
+  lookupDocument(kind: LookupDocumentType, number: string) {
+    return this.http.get<DocumentLookup>(`${this.base}/clients/${kind.toLowerCase()}`, { params: { number } });
   }
   importCoolbox() {
     const url = `${this.base}/clients/import-coolbox`;
