@@ -52,7 +52,24 @@ INSERT INTO app_parameters VALUES ('working_alert_state_code', '"in_progress"'::
 INSERT INTO app_parameters VALUES ('resolved_alert_state_code', '"closed"'::jsonb, 'Parámetro resolved_alert_state_code') ON CONFLICT DO NOTHING;
 INSERT INTO app_parameters VALUES ('cancelled_alert_state_code', '"cancelled"'::jsonb, 'Parámetro cancelled_alert_state_code') ON CONFLICT DO NOTHING;
 -- Las columnas que antes recibían fechas/defaults desde SQLAlchemy ahora los reciben en la BD.
-DO $$ DECLARE c record; BEGIN FOR c IN SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND column_name IN ('created_at','updated_at','opened_at','assigned_at','timestamp') LOOP EXECUTE format('ALTER TABLE %I ALTER COLUMN %I SET DEFAULT timezone(''UTC'',now())',c.table_name,c.column_name); END LOOP; END $$;
+DO $$
+DECLARE
+  c record;
+BEGIN
+  FOR c IN
+  SELECT
+    table_name,
+    column_name
+  FROM
+    information_schema.columns
+  WHERE
+    table_schema = 'public'
+    AND column_name IN ('created_at', 'updated_at', 'opened_at', 'assigned_at', 'timestamp')
+  LOOP
+    EXECUTE format('ALTER TABLE %I ALTER COLUMN %I SET DEFAULT timezone(''UTC'',now())', c.table_name, c.column_name);
+  END LOOP;
+END
+$$;
 ALTER TABLE users ALTER COLUMN password_hash SET DEFAULT '';
 ALTER TABLE alerts ALTER COLUMN priority SET DEFAULT 'medium';
 ALTER TABLE event_types ALTER COLUMN default_priority SET DEFAULT 'medium';
