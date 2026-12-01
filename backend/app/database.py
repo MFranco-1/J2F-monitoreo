@@ -26,6 +26,8 @@ def connection():
         conn.close()
 
 def call_routine(cursor, name, *parameters):
+    # El emisor comparte Neon con J2F y usa un esquema distinto.
+    cursor.execute("SET LOCAL search_path TO public")
     cursor.callproc(name, [Json(p) if isinstance(p, (dict, list)) else p for p in parameters])
     return utc_json(cursor.fetchone()[0])
 
